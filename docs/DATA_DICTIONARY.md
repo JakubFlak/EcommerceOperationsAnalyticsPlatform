@@ -140,7 +140,78 @@ The grain is one row per refund request.
 
 This domain does not model claims or the detailed Returns process. The relationship between returns and refunds will be defined when the Returns Management source domain is documented.
 
-### 2.3 Relationships
+### 2.3 Warehouse Management System Source Entities
+
+#### warehouses
+
+| Field | Type | Notes |
+|---|---|---|
+| warehouse_id | BIGINT PK | Stable source identifier |
+| warehouse_name | VARCHAR(255) | Readable warehouse name |
+| city | VARCHAR(100) | Warehouse city in Poland |
+| is_active | BOOLEAN | Whether the warehouse is currently active |
+| created_at | TIMESTAMPTZ | Warehouse creation timestamp |
+
+The grain is one row per warehouse. The model stores no warehouse zones, bins, shelves, or location hierarchies.
+
+#### inventory_movements
+
+| Field | Type | Notes |
+|---|---|---|
+| movement_id | BIGINT PK | Stable source identifier for one movement |
+| warehouse_id | BIGINT FK | Reference to `warehouses.warehouse_id` |
+| product_id | BIGINT FK | Reference to `products.product_id` |
+| movement_type | VARCHAR(30) | Example: `inbound`, `outbound`, or `adjustment` |
+| quantity_change | INTEGER | Signed physical-stock change; positive increases stock and negative decreases stock |
+| reference_type | VARCHAR(50) | Nullable process reference, such as `order`, `return`, or `manual_adjustment` |
+| reference_id | BIGINT | Nullable identifier of the related source record |
+| occurred_at | TIMESTAMPTZ | When the movement happened |
+| created_at | TIMESTAMPTZ | When the source system recorded the movement |
+
+The grain is one row per physical inventory change.
+
+- Positive `quantity_change` increases on-hand stock.
+- Negative `quantity_change` decreases on-hand stock.
+- Zero quantity changes are not allowed.
+- Movements are append-only historical records.
+- Corrections are recorded as new adjustment movements rather than edits to historical movements.
+- The model does not persist a separate inventory balance entity.
+
+#### inventory_reservations
+
+| Field | Type | Notes |
+|---|---|---|
+| reservation_id | BIGINT PK | Stable source identifier for one reservation |
+| order_id | BIGINT FK | Reference to `orders.order_id` |
+| warehouse_id | BIGINT FK | Reference to `warehouses.warehouse_id` |
+| product_id | BIGINT FK | Reference to `products.product_id` |
+| quantity | INTEGER | Positive reserved quantity |
+| reservation_status | VARCHAR(20) | `active`, `released`, `fulfilled`, or `cancelled` |
+| created_at | TIMESTAMPTZ | When the reservation was created |
+| updated_at | TIMESTAMPTZ | Nullable latest source update timestamp |
+| released_at | TIMESTAMPTZ | Nullable timestamp when released, fulfilled, or cancelled |
+
+The grain is one row per product quantity reservation for an order and warehouse.
+
+- Only reservations with status `active` count toward reserved stock.
+- Released, fulfilled, and cancelled reservations do not count toward current reserved stock.
+- A reservation does not directly reduce physical stock.
+- When goods are shipped, physical stock is reduced through an outbound `inventory_movement`.
+- In normal operation, reservations should not exceed available physical stock.
+- Occasional reservation excesses may be generated deliberately for data-quality analysis.
+- The model does not maintain a separate reservation history table.
+
+### Inventory Calculations
+
+- `on_hand` is the sum of `inventory_movements.quantity_change` for a product and warehouse.
+- `reserved` is the sum of `inventory_reservations.quantity` for active reservations for a product and warehouse.
+- `available` is `on_hand - reserved`.
+
+These values are derived analytically and are not stored on warehouse, movement, or reservation source records.
+
+Physical stock, reserved stock, and available stock must be calculated per product and warehouse. Historical inventory snapshots are not part of the source model.
+
+### 2.4 Relationships
 
 - One customer can have many orders.
 - An order can have zero or one registered customer because guest checkout is supported.
@@ -150,8 +221,13 @@ This domain does not model claims or the detailed Returns process. The relations
 - An order can have many payment attempts.
 - An order can have at most one successful payment.
 - A successful payment can have many refund requests.
+- One warehouse can have many inventory movements and reservations.
+- A product can have movements and reservations at many warehouses.
+- An order can have many inventory reservations.
+- An order can have at most one shipment.
+- A shipment belongs to one warehouse and has many shipment events.
 
-### 2.4 Timestamp and Update Semantics
+### 2.5 Timestamp and Update Semantics
 
 - `TIMESTAMPTZ` timestamps use UTC storage and interpretation. Reporting dates are derived using the Europe/Warsaw timezone.
 - `created_at` means source creation time.
@@ -162,17 +238,77 @@ This domain does not model claims or the detailed Returns process. The relations
 - `orders.order_status` is a current-status convenience field and must not be treated as the status of payment, inventory, fulfilment, delivery, or returns.
 - Payment attempts use `created_at`, `processed_at`, and optional `updated_at`.
 - Refund requests use `requested_at`, `processed_at`, and optional `updated_at`.
+- Warehouse, movement, and reservation timestamps use `TIMESTAMPTZ` and UTC storage and interpretation.
+- Inventory movements use `occurred_at` for the business event and `created_at` for source recording time.
+- Reservation lifecycle updates use `updated_at` and, where applicable, `released_at`.
+- Shipment events use `occurred_at` for the business event and `created_at` for source recording time.
+- `shipped_at` and `delivered_at` are set only when their respective milestones occur.
 
-### 2.5 Future Source Domains
+### 2.6 Logistics Provider Source Entities
+
+#### shipments
+
+| Field | Type | Notes |
+|---|---|---|
+| shipment_id | BIGINT PK | Stable source identifier |
+| order_id | BIGINT FK UNIQUE | Reference to `orders.order_id`; one shipment per order |
+| warehouse_id | BIGINT FK | Reference to `warehouses.warehouse_id` |
+| carrier | VARCHAR(100) | Carrier name; example values include `InPost`, `DPD`, `DHL`, or `Poczta Polska` |
+| tracking_number | VARCHAR(255) | Nullable tracking identifier |
+| shipment_status | VARCHAR(30) | Current shipment status |
+| shipped_at | TIMESTAMPTZ | Nullable dispatch timestamp |
+| delivered_at | TIMESTAMPTZ | Nullable delivery confirmation timestamp |
+| created_at | TIMESTAMPTZ | Shipment creation timestamp |
+| updated_at | TIMESTAMPTZ | Nullable latest source update timestamp |
+
+The grain is one row per shipment. Each shipment fulfils one order and belongs to one warehouse.
+
+Suggested shipment statuses are:
+
+- `created`
+- `label_created`
+- `in_transit`
+- `out_for_delivery`
+- `delivered`
+- `delivery_failed`
+- `returned_to_sender`
+- `cancelled`
+
+- One order can have at most one shipment.
+- The shipment must reference an existing order and warehouse.
+- Tracking numbers may be absent when the shipment is created.
+- `shipped_at` is populated when the shipment is dispatched.
+- `delivered_at` is populated only after delivery is confirmed.
+- Shipment status is independent of order, payment, inventory, and return status.
+- Carrier is a simple shipment attribute; there is no separate carriers source entity.
+
+#### shipment_events
+
+| Field | Type | Notes |
+|---|---|---|
+| shipment_event_id | BIGINT PK | Stable source identifier |
+| shipment_id | BIGINT FK | Reference to `shipments.shipment_id` |
+| event_type | VARCHAR(30) | Simplified lifecycle event corresponding to shipment progress |
+| event_description | VARCHAR(255) | Nullable short description |
+| event_location | VARCHAR(255) | Nullable city or location |
+| occurred_at | TIMESTAMPTZ | When the event occurred |
+| created_at | TIMESTAMPTZ | When the source system recorded the event |
+
+The grain is one row per shipment tracking or status event.
+
+- A shipment may have multiple events.
+- Events are append-only historical records.
+- New events do not overwrite previous events.
+- `shipments.shipment_status` is the convenient current status.
+- `shipment_events` preserves the historical event sequence.
+- There is no separate event type lookup table.
+
+### 2.7 Future Source Domains
 
 The following source entities remain planned for the other logical domains:
 
 | Entity | Source System | Description |
 |---|---|---|
-| warehouses | Warehouse Management System | Physical warehouse locations |
-| inventory_movements | Warehouse Management System | Changes in product stock |
-| shipments | Logistics Provider | Physical shipments associated with orders |
-| shipment_events | Logistics Provider | Tracking and delivery events |
 | returns | Returns Management | Customer return requests |
 | return_items | Returns Management | Individual products included in returns |
 
@@ -196,7 +332,6 @@ The following source entities remain planned for the other logical domains:
 | dim_date | Calendar attributes |
 | dim_warehouses | Warehouse information |
 | dim_payment_methods | Payment method classification |
-| dim_carriers | Logistics provider information |
 
 ## 5. Modeling Principles
 
@@ -234,6 +369,4 @@ For payment reconciliation, `payments.amount_gross` must equal the order's deriv
 
 ## 6. Open Modeling Questions
 
-- How should partial shipments be represented?
-- How should inventory snapshots be generated?
 - Which dimensions require SCD Type 2?

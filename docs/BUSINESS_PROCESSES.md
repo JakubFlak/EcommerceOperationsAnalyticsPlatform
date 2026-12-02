@@ -48,7 +48,7 @@ Possible Return / Refund
 
 This is a conceptual flow, not a strict sequence of database statuses.
 
-Orders may have multiple payment attempts, shipments, and returns.
+Orders may have multiple payment attempts and returns. Each order has at most one shipment.
 
 ## 3. Orders
 
@@ -76,7 +76,7 @@ Important business events:
 
 Orders may contain multiple items.
 
-An order may be fulfilled through multiple shipments.
+An order is fulfilled through at most one shipment. Partial shipments are out of scope.
 
 ### Order Status History
 
@@ -102,35 +102,42 @@ The Payment Provider domain represents payment attempts and refund requests. It 
 
 ## 5. Inventory
 
-Inventory management tracks product quantities across warehouses.
+Inventory management tracks product quantities per product and warehouse.
 
-Important concepts:
+Physical stock is represented by append-only inventory movements. Inbound movements increase physical stock, outbound movements decrease it, and adjustments represent corrections or other signed stock changes. A correction is recorded as a new movement rather than modifying an earlier movement.
 
-- Physical stock
-- Reserved stock
-- Available stock
-- Incoming stock
-- Inventory movements
+Reservations allocate quantities to customer orders without directly changing physical stock. An active reservation counts toward reserved stock. Released, fulfilled, and cancelled reservations no longer count.
 
-Available stock must account for reservations.
+Inventory quantities use these definitions:
 
-A product may be available in one warehouse but unavailable in another.
+- `on_hand` = sum of movement quantity changes for a product and warehouse.
+- `reserved` = sum of quantities for active reservations for a product and warehouse.
+- `available` = `on_hand - reserved`.
+
+Inventory movements and reservations are separate processes. Reserving stock does not reduce on-hand physical stock. When goods are shipped, the outbound inventory movement reduces physical stock. A shipment is also recorded by the Logistics Provider; inventory movement, reservation status, and shipment status remain independent operational records.
+
+A product may be available in one warehouse but unavailable in another. In normal operation, active reservations should not exceed available physical stock, although the synthetic dataset may include occasional inconsistencies for data-quality analysis.
 
 ## 6. Shipments and Logistics
 
-Orders may be fulfilled through one or multiple shipments.
+A shipment is created to fulfil an order. It belongs to one warehouse selected for fulfilment and has a simple carrier attribute. The shipment entity stores the current shipment status, while append-only shipment events retain the historical sequence.
 
-A shipment has its own lifecycle:
+The simplified shipment lifecycle is:
 
-- Created
-- Dispatched
-- In transit
-- Out for delivery
-- Delivered
-- Failed delivery
-- Returned to sender
+- `created`
+- `label_created`
+- `in_transit`
+- `out_for_delivery`
+- `delivered`
+- `delivery_failed`
+- `returned_to_sender`
+- `cancelled`
 
-Delivery performance should be measured using promised and actual delivery timestamps.
+When a shipment is dispatched, `shipped_at` is populated and an outbound inventory movement reduces physical stock. Delivery confirmation populates `delivered_at`, updates the current shipment status, and records a delivery shipment event.
+
+A delivery failure or return to sender does not automatically refund the payment or change the order status. Payment, order, inventory, reservation, and shipment statuses remain separate.
+
+Partial shipments are not supported. No shipment item detail is stored, and each order has at most one shipment.
 
 ## 7. Returns and Refunds
 

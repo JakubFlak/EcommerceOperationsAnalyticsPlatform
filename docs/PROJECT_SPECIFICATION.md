@@ -31,7 +31,7 @@ Initial business assumptions:
 - The company operates multiple warehouses.
 - Customers can use different payment methods.
 - Orders can be shipped using different carriers.
-- Orders may be cancelled, partially fulfilled, returned, or refunded.
+- Orders may be cancelled, returned, or refunded.
 - Different operational systems maintain their own data.
 
 These assumptions are initial design decisions and may be refined during the project.
@@ -78,19 +78,23 @@ The domain uses gross PLN amounts. Split payments, authorizations, captures, cha
 
 Responsible for:
 
-- Warehouses
-- Stock levels
-- Inventory reservations
-- Inventory movements
+- Warehouse master records.
+- Physical stock changes through inventory movements.
+- Order-related product reservations.
+- Derived product and warehouse stock calculations.
+
+The domain tracks inbound, outbound, and adjustment movements plus active and inactive reservations. It does not include suppliers, purchase orders, warehouse bin locations, picking workflows, serial numbers, or batch tracking.
 
 ### 4.4 Logistics Provider
 
 Responsible for:
 
-- Shipments
-- Carriers
-- Tracking events
-- Delivery status updates
+- One shipment per order.
+- Current shipment status and dispatch/delivery timestamps.
+- Simplified carrier names.
+- Append-only tracking and delivery events.
+
+The domain supports carrier performance and delivery delay analysis. It does not model partial shipments, separate carrier entities, route planning, GPS tracking, courier management, or transport management.
 
 ### 4.5 Returns Management
 
@@ -115,7 +119,6 @@ The generator should support:
 - Late-arriving updates.
 - Missing or inconsistent records.
 - Failed payments.
-- Partial shipments.
 - Partial returns and refunds.
 - Invalid or unexpected status transitions.
 
