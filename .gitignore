@@ -1,0 +1,51 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.env
+
+# Secrets and local configuration
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local databases and generated data
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.parquet
+*.csv
+
+# Logs
+logs/
+*.log
+
+# Airflow
+airflow/logs/
+airflow/plugins/__pycache__/
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+
+# Docker / local volumes
+volumes/
+postgres_data/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
