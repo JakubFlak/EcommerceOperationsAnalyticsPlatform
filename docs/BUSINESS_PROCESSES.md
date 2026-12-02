@@ -60,11 +60,11 @@ An order contains multiple order items, and an order item identifies the purchas
 
 Shipping address fields are purchase-time snapshots stored on the order. They are not derived from the customer's current address.
 
-Products can have catalogue prices that change over time. The order item retains `unit_price_net` and `vat_rate` as purchase-time snapshots, so historical sales are not recalculated using the current catalogue price.
+Products can have catalogue prices and VAT rates that change over time. Each product has one catalogue VAT rate, assigned deterministically using an explicit, configurable category-to-rate mapping. The generator supports 23.00%, 8.00%, 5.00%, and 0.00% product rates; the concrete category mapping will be configured during Stage 1. The order item retains `unit_price_net` and `vat_rate` as purchase-time snapshots, so historical sales are not recalculated using current catalogue prices or VAT rates. A product's VAT rate is not randomly reassigned per order item.
 
 Discounts are assigned to individual order items. `discount_amount_net` represents the net discount for the entire order line.
 
-The order header does not store independent totals or gross shipping fees. Financial totals are derived from order items and the shipping fee using the documented net and VAT calculation rules.
+The order header does not store independent totals or gross shipping fees. Financial totals are derived from order items and the shipping fee using the documented net and VAT calculation rules. Shipping is a separately priced delivery service with its own VAT rate, defaulting to 23.00% and configurable as a generator input. This is a synthetic-project simplification, not a complete implementation of Polish tax rules.
 
 Important business events:
 
@@ -82,7 +82,33 @@ An order is fulfilled through at most one shipment. Partial shipments are out of
 
 `orders.order_status` represents the current order status. `order_status_history` records status transitions using `changed_at` and contains the status after each transition.
 
-Status history is append-only and is not full event sourcing. Allowed status values and transitions will be defined during implementation.
+Status history is append-only and is not full event sourcing.
+
+The approved order status enum is:
+
+- `created`
+- `confirmed`
+- `processing`
+- `shipped`
+- `delivered`
+- `cancelled`
+
+| Current status | Allowed next statuses |
+|---|---|
+| `created` | `confirmed`, `cancelled` |
+| `confirmed` | `processing`, `cancelled` |
+| `processing` | `shipped`, `cancelled` |
+| `shipped` | `delivered` |
+| `delivered` | terminal |
+| `cancelled` | terminal |
+
+`order_status` represents only the order lifecycle. Payment, inventory reservation, shipment, and return statuses remain independent processes.
+
+- A successful payment is required before an order may transition to `processing`.
+- Inventory reservation is a separate process and is not an order status.
+- Shipment creation is not a separate order status.
+- Returns and refunds do not introduce additional order statuses.
+- Cancellation after shipment is not allowed in the initial model.
 
 Order status is independent from payment status, inventory status, shipment status, delivery status, and return status. The order-status field must not be used as a substitute for the status of another business process.
 
@@ -122,7 +148,9 @@ A product may be available in one warehouse but unavailable in another. In norma
 
 A shipment is created to fulfil an order. It belongs to one warehouse selected for fulfilment and has a simple carrier attribute. The shipment entity stores the current shipment status, while append-only shipment events retain the historical sequence.
 
-The simplified shipment lifecycle is:
+When the shipment is created, `promised_delivery_at` records the UTC delivery date and time communicated to the customer. This is a snapshot of the original promise; later changes to delivery estimates must not overwrite it. `shipped_at` records the actual dispatch time, while `delivered_at` records the actual confirmed delivery time. Comparing the promise with the confirmed delivery supports on-time delivery measurement and delivery delay analysis.
+
+The initial shipment status enum is:
 
 - `created`
 - `label_created`
@@ -133,28 +161,56 @@ The simplified shipment lifecycle is:
 - `returned_to_sender`
 - `cancelled`
 
-When a shipment is dispatched, `shipped_at` is populated and an outbound inventory movement reduces physical stock. Delivery confirmation populates `delivered_at`, updates the current shipment status, and records a delivery shipment event.
+Allowed shipment status transitions are:
 
-A delivery failure or return to sender does not automatically refund the payment or change the order status. Payment, order, inventory, reservation, and shipment statuses remain separate.
+| Current status | Allowed next statuses |
+|---|---|
+| `created` | `label_created`, `cancelled` |
+| `label_created` | `in_transit`, `cancelled` |
+| `in_transit` | `out_for_delivery`, `delivery_failed`, `returned_to_sender` |
+| `out_for_delivery` | `delivered`, `delivery_failed` |
+| `delivery_failed` | `out_for_delivery`, `returned_to_sender` |
+| `delivered` | terminal |
+| `returned_to_sender` | terminal |
+| `cancelled` | terminal |
+
+`in_transit` means the shipment has actually been dispatched. Cancellation is not allowed after dispatch. When a shipment is dispatched, `shipped_at` is populated and an outbound inventory movement reduces physical stock; physical inventory does not decrease at shipment creation or delivery. Delivery confirmation populates `delivered_at`, updates the current shipment status, and records a delivery shipment event. `promised_delivery_at` preserves the original customer-facing delivery promise.
+
+`delivery_failed` is not necessarily terminal; another delivery attempt may occur. `returned_to_sender` is terminal in the initial scope. A delivery failure or return to sender does not automatically refund the payment or change the order status. Payment, order, inventory, reservation, and shipment statuses remain separate.
 
 Partial shipments are not supported. No shipment item detail is stored, and each order has at most one shipment.
 
 ## 7. Returns and Refunds
 
-Customers may return all or part of an order.
+Customers may return all or part of an order. Partial returns are supported. An order can have multiple return requests, and each request contains one or more return items. Every return item references an order item and a positive quantity that belongs to the original purchased quantity.
 
-A return request does not automatically imply a completed refund.
+The initial return status enum is:
 
-The platform must distinguish:
+- `requested`
+- `approved`
+- `rejected`
+- `received`
+- `inspected`
+- `completed`
+- `cancelled`
 
-- Return requested
-- Return approved
-- Return received
-- Return rejected
-- Refund initiated
-- Refund completed
+Allowed return status transitions are:
 
-Returned inventory and financial refunds are related but separate processes.
+| Current status | Allowed next statuses |
+|---|---|
+| `requested` | `approved`, `rejected`, `cancelled` |
+| `approved` | `received`, `cancelled` |
+| `received` | `inspected` |
+| `inspected` | `completed` |
+| `rejected` | terminal |
+| `completed` | terminal |
+| `cancelled` | terminal |
+
+After a return is received, the returned products are inspected. The overall `return_status` is distinct from the item-level `inspection_status` (`pending`, `accepted`, or `rejected`); `item_condition` identifies whether an item is unopened, opened, or damaged, and `restockable` indicates whether an accepted item is suitable for sellable inventory.
+
+A return request alone does not increase inventory. A returned product is not automatically considered sellable. Only accepted and restockable quantities may generate an inbound inventory movement after inspection. Damaged or non-restockable quantities do not increase sellable stock, and rejected or cancelled returns do not generate restocking.
+
+Refunding and restocking are separate operations. Return status, including `completed`, does not imply a successful refund. A return may lead to a full or partial refund, but a refund belongs to the Payments domain and is not initiated or stored in the Returns entities. Refunds require a successful payment and may also occur for order cancellation or other reasons unrelated to a return.
 
 ## 8. Cross-System Reconciliation
 

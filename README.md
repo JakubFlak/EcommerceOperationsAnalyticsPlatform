@@ -7,9 +7,13 @@ The project focuses on building reliable data pipelines and analytical models th
 
 ## Business Context
 
-The platform simulates a medium-sized e-commerce retailer operating in Poland and the European Union.
+The platform simulates a medium-sized e-commerce retailer operating exclusively in Poland.
+
+The initial scope uses PLN only, Polish VAT assumptions, and no international sales or multi-currency support.
 
 Data originates from multiple independent business systems, each responsible for a different part of the order-to-cash process.
+
+The source model has exactly five domains: E-commerce, Payments, WMS / Inventory, Logistics, and Returns.
 
 The platform integrates these sources into a consistent analytical environment.
 

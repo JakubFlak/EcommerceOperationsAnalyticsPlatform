@@ -11,6 +11,8 @@ The initial source definitions will be implemented in later stages; future sourc
 
 The source model describes entities as they exist in the independent operational systems. Source identifiers are preserved for lineage and reconciliation.
 
+There are exactly five source domains: E-commerce, Payments, WMS / Inventory, Logistics, and Returns.
+
 ### 2.1 E-commerce Source Entities
 
 #### customers
@@ -40,12 +42,14 @@ The source model describes entities as they exist in the independent operational
 | category | VARCHAR(100) | |
 | brand | VARCHAR(100) | Nullable |
 | unit_price_net | NUMERIC(12,2) | Current catalogue price |
-| vat_rate | NUMERIC(4,2) | Example: 23.00; no floating-point storage |
+| vat_rate | NUMERIC(4,2) | Product catalogue VAT rate; supported values are 23.00, 8.00, 5.00, and 0.00 |
 | is_active | BOOLEAN | |
 | created_at | TIMESTAMPTZ | |
 | updated_at | TIMESTAMPTZ | |
 
 Gross catalogue prices are derived analytically from `unit_price_net` and `vat_rate`.
+
+Each product has one VAT rate assigned deterministically through an explicit, configurable category-to-rate mapping. The concrete mapping will be configured during Stage 1 because product categories are not yet sufficiently defined; category names and legal VAT classifications are not inferred here.
 
 #### orders
 
@@ -54,12 +58,12 @@ Gross catalogue prices are derived analytically from `unit_price_net` and `vat_r
 | order_id | BIGINT PK | |
 | customer_id | BIGINT FK | Nullable for guest checkout |
 | created_at | TIMESTAMPTZ | Order placement time |
-| order_status | VARCHAR(30) | Current order status |
+| order_status | VARCHAR(30) | Current order status: `created`, `confirmed`, `processing`, `shipped`, `delivered`, or `cancelled` |
 | shipping_city | VARCHAR(100) | Shipping address snapshot |
 | shipping_postal_code | VARCHAR(10) | Shipping address snapshot |
 | shipping_address | VARCHAR(255) | Shipping address snapshot |
 | shipping_fee_net | NUMERIC(12,2) | |
-| shipping_vat_rate | NUMERIC(4,2) | |
+| shipping_vat_rate | NUMERIC(4,2) | VAT rate for the separately priced shipping service; defaults to 23.00% and is configurable as a generator input |
 | cancelled_at | TIMESTAMPTZ | Nullable |
 | completed_at | TIMESTAMPTZ | Nullable |
 | updated_at | TIMESTAMPTZ | Source update time |
@@ -75,7 +79,7 @@ The order header does not store independent order totals or a gross shipping fee
 | product_id | BIGINT FK | |
 | quantity | INTEGER | Positive integer |
 | unit_price_net | NUMERIC(12,2) | Purchase-time price snapshot |
-| vat_rate | NUMERIC(4,2) | Purchase-time VAT snapshot |
+| vat_rate | NUMERIC(4,2) | Purchase-time snapshot of the product VAT rate; historical values do not change when the catalogue changes |
 | discount_amount_net | NUMERIC(12,2) | Net discount for the entire line |
 | created_at | TIMESTAMPTZ | |
 | updated_at | TIMESTAMPTZ | Nullable |
@@ -86,10 +90,23 @@ The order header does not store independent order totals or a gross shipping fee
 |---|---|---|
 | order_status_history_id | BIGINT PK | |
 | order_id | BIGINT FK | |
-| order_status | VARCHAR(30) | Status after transition |
+| order_status | VARCHAR(30) | Status after transition: `created`, `confirmed`, `processing`, `shipped`, `delivered`, or `cancelled` |
 | changed_at | TIMESTAMPTZ | Time of transition |
 
 This is a simple append-only status history, not full event sourcing. `orders.order_status` represents the current status.
+
+The approved transition rules are:
+
+| Current status | Allowed next statuses |
+|---|---|
+| `created` | `confirmed`, `cancelled` |
+| `confirmed` | `processing`, `cancelled` |
+| `processing` | `shipped`, `cancelled` |
+| `shipped` | `delivered` |
+| `delivered` | terminal |
+| `cancelled` | terminal |
+
+A successful payment is required before the order status may transition to `processing`. Payment, inventory reservation, shipment, and return statuses remain independent. Shipment creation is not an order status, cancellation after shipment is not allowed, and returns or refunds do not add order statuses.
 
 ### 2.2 Payment Provider Source Entities
 
@@ -123,6 +140,7 @@ The grain is one row per payment attempt.
 |---|---|---|
 | refund_id | BIGINT PK | Stable source identifier for one refund request |
 | payment_id | BIGINT FK | Reference to `payments.payment_id` |
+| return_id | BIGINT FK | Nullable reference to `returns.return_id` for traceability; null for refunds unrelated to customer returns |
 | amount_gross | NUMERIC(12,2) | Gross refund amount in PLN |
 | refund_status | VARCHAR(20) | `pending`, `succeeded`, `failed`, or `cancelled` |
 | reason | VARCHAR(100) | Nullable; example values are `customer_return`, `order_cancellation`, or `other` |
@@ -134,11 +152,12 @@ The grain is one row per refund request.
 
 - Refunds may reference only successful payments.
 - Multiple refunds may reference the same payment.
+- A refund may optionally reference one customer return. Refunds for order cancellation or other reasons have a null `return_id`.
 - Refunds may be partial or full.
 - The sum of successful refunds must not exceed the original successful payment amount.
 - Pending, failed, and cancelled refunds do not count toward the refunded amount.
 
-This domain does not model claims or the detailed Returns process. The relationship between returns and refunds will be defined when the Returns Management source domain is documented.
+Refund traceability to a customer return is optional through `refunds.return_id`; this link does not make Refunds or Returns responsible for each other's processes.
 
 ### 2.3 Warehouse Management System Source Entities
 
@@ -256,6 +275,7 @@ Physical stock, reserved stock, and available stock must be calculated per produ
 | carrier | VARCHAR(100) | Carrier name; example values include `InPost`, `DPD`, `DHL`, or `Poczta Polska` |
 | tracking_number | VARCHAR(255) | Nullable tracking identifier |
 | shipment_status | VARCHAR(30) | Current shipment status |
+| promised_delivery_at | TIMESTAMPTZ | Nullable; UTC delivery estimate communicated to the customer when the shipment is created; immutable promise snapshot |
 | shipped_at | TIMESTAMPTZ | Nullable dispatch timestamp |
 | delivered_at | TIMESTAMPTZ | Nullable delivery confirmation timestamp |
 | created_at | TIMESTAMPTZ | Shipment creation timestamp |
@@ -263,7 +283,7 @@ Physical stock, reserved stock, and available stock must be calculated per produ
 
 The grain is one row per shipment. Each shipment fulfils one order and belongs to one warehouse.
 
-Suggested shipment statuses are:
+The approved shipment status enum is:
 
 - `created`
 - `label_created`
@@ -274,11 +294,30 @@ Suggested shipment statuses are:
 - `returned_to_sender`
 - `cancelled`
 
+Allowed shipment status transitions are:
+
+| Current status | Allowed next statuses |
+|---|---|
+| `created` | `label_created`, `cancelled` |
+| `label_created` | `in_transit`, `cancelled` |
+| `in_transit` | `out_for_delivery`, `delivery_failed`, `returned_to_sender` |
+| `out_for_delivery` | `delivered`, `delivery_failed` |
+| `delivery_failed` | `out_for_delivery`, `returned_to_sender` |
+| `delivered` | terminal |
+| `returned_to_sender` | terminal |
+| `cancelled` | terminal |
+
 - One order can have at most one shipment.
 - The shipment must reference an existing order and warehouse.
 - Tracking numbers may be absent when the shipment is created.
-- `shipped_at` is populated when the shipment is dispatched.
-- `delivered_at` is populated only after delivery is confirmed.
+- `in_transit` means the shipment has actually been dispatched. Cancellation is not allowed after dispatch.
+- `delivery_failed` is not necessarily terminal; another delivery attempt may occur. `returned_to_sender` is terminal in the initial scope.
+- Delivery failure or return to sender does not automatically trigger a refund.
+- Physical inventory decreases at dispatch, not at shipment creation or delivery; dispatch records an outbound inventory movement.
+- `promised_delivery_at` records the delivery date and time communicated to the customer when the shipment is created. It is stored in UTC and preserves that original promise; subsequent estimate changes must not overwrite it.
+- `shipped_at` is the actual dispatch timestamp and is populated when the shipment is dispatched.
+- `delivered_at` is the actual confirmed delivery timestamp and is populated only after delivery is confirmed.
+- Comparing `promised_delivery_at` with `delivered_at` supports on-time delivery measurement and delivery delay analysis.
 - Shipment status is independent of order, payment, inventory, and return status.
 - Carrier is a simple shipment attribute; there is no separate carriers source entity.
 
@@ -303,14 +342,114 @@ The grain is one row per shipment tracking or status event.
 - `shipment_events` preserves the historical event sequence.
 - There is no separate event type lookup table.
 
-### 2.7 Future Source Domains
+### 2.7 Returns Management Source Entities
 
-The following source entities remain planned for the other logical domains:
+#### returns
 
-| Entity | Source System | Description |
+| Field | Type | Notes |
 |---|---|---|
-| returns | Returns Management | Customer return requests |
-| return_items | Returns Management | Individual products included in returns |
+| return_id | BIGINT PK | Stable source identifier |
+| order_id | BIGINT FK | Reference to `orders.order_id` |
+| return_status | VARCHAR(20) | `requested`, `approved`, `rejected`, `received`, `inspected`, `completed`, or `cancelled` |
+| return_reason | VARCHAR(50) | `changed_mind`, `wrong_product`, `damaged`, `not_as_described`, or `other` |
+| requested_at | TIMESTAMPTZ | When the customer requested the return |
+| received_at | TIMESTAMPTZ | Nullable when the retailer received the goods |
+| completed_at | TIMESTAMPTZ | Nullable when the return process was completed |
+| created_at | TIMESTAMPTZ | Source record creation timestamp |
+| updated_at | TIMESTAMPTZ | Nullable latest source update timestamp |
+
+The grain is one row per return request.
+
+Allowed return status transitions are:
+
+| Current status | Allowed next statuses |
+|---|---|
+| `requested` | `approved`, `rejected`, `cancelled` |
+| `approved` | `received`, `cancelled` |
+| `received` | `inspected` |
+| `inspected` | `completed` |
+| `rejected` | terminal |
+| `completed` | terminal |
+| `cancelled` | terminal |
+
+- One order may have multiple return requests.
+- A return request belongs to exactly one order.
+- A return request contains one or more return items.
+- Partial returns are supported.
+- Return status represents the overall request; inspection outcome and restockability are recorded separately on each return item.
+- Completing a return does not imply a successful refund. Refunds are owned by the Payments domain and are not stored in return entities.
+- A return request alone does not increase physical inventory. Only accepted and restockable quantities may generate an inbound inventory movement after inspection.
+- A rejected or cancelled return does not result in a successful refund or inventory restocking.
+- Refund amounts are owned by the Payments domain and are not stored here.
+
+#### return_items
+
+| Field | Type | Notes |
+|---|---|---|
+| return_item_id | BIGINT PK | Stable source identifier |
+| return_id | BIGINT FK | Reference to `returns.return_id` |
+| order_item_id | BIGINT FK | Reference to `order_items.order_item_id` |
+| quantity | INTEGER | Positive quantity being returned |
+| item_condition | VARCHAR(20) | `unopened`, `opened`, or `damaged` |
+| restockable | BOOLEAN | Whether the item is suitable for sellable inventory |
+| inspection_status | VARCHAR(20) | `pending`, `accepted`, or `rejected` |
+| created_at | TIMESTAMPTZ | Source record creation timestamp |
+| updated_at | TIMESTAMPTZ | Nullable latest source update timestamp |
+
+The grain is one row per order-item line within a return request.
+
+- Each return item references an existing order item.
+- The referenced order item must belong to the same order as the associated return request.
+- Quantity must be positive.
+- The sum of quantities across all return requests must not exceed the purchased quantity of the original order item.
+- A returned item is not automatically restockable.
+- Only accepted and restockable quantities may generate an inbound inventory movement.
+- Damaged or non-restockable quantities do not increase sellable inventory.
+
+### 2.8 Relationships
+
+- One customer can have many orders.
+- An order can have zero or one registered customer because guest checkout is supported.
+- An order can have many order items.
+- A product can appear in many order items.
+- An order can have many status history records.
+- An order can have many payment attempts.
+- An order can have at most one successful payment.
+- A successful payment can have many refund requests.
+- An order can have many inventory reservations.
+- An order can have at most one shipment.
+- A shipment belongs to one warehouse and has many shipment events.
+- An order can have many return requests.
+- A return request can contain many return items.
+- A return item must reference an order item from the same order.
+- A successful payment refund may optionally reference a customer return.
+
+### 2.9 Timestamp and Update Semantics
+
+- `TIMESTAMPTZ` timestamps use UTC storage and interpretation. Reporting dates are derived using the Europe/Warsaw timezone.
+- `created_at` means source creation time.
+- `updated_at` means the latest source update time.
+- Return request timestamps use `requested_at`, `received_at`, `completed_at`, and optional `updated_at`.
+- No `inspected_at` field is defined for the inspection milestone.
+- Return item timestamps use `created_at` and optional `updated_at`.
+- Return status changes are represented by the current `return_status` convenience field; no separate return status history entity is used.
+
+#### Status-definition gaps
+
+Some documented enums or transitions remain incomplete:
+
+- **Order:** the approved enum and transition matrix are documented above. `order_status` remains separate from payment, inventory, shipment, and return states.
+- **Payment:** `pending`, `succeeded`, `failed`, and `cancelled` are defined. Pending-to-final transitions are not otherwise constrained, although successful payments require `processed_at`; retries and independence from order status are documented.
+- **Refund:** `pending`, `succeeded`, `failed`, and `cancelled` are defined. Valid transition rules are not specified; successful refunds require a successful parent payment and cannot make the successful refund total exceed the payment amount.
+- **Shipment:** the approved enum and transition matrix are documented above.
+- **Return:** the approved enum and transition matrix are documented above. The source has no inspection milestone timestamp or separate return status history; `return_status` records only the current status, while item-level inspection outcomes and restockability remain distinct.
+
+### 2.10 Cross-Domain Responsibilities
+
+- Payments owns refund requests and successful refund amounts. `refunds.return_id` is an optional foreign key that links a customer-return-related refund to `returns.return_id`. It remains nullable because refunds may be caused by order cancellation or other reasons.
+- Inventory owns physical stock changes. Accepted and restockable return quantities may generate an inbound inventory movement, while damaged or non-restockable quantities do not.
+- Returns reference existing orders and order items. They do not duplicate customer, product, gross price, payment, or refund details.
+
 
 ## 3. Planned Analytical Facts
 
@@ -355,6 +494,9 @@ Slowly Changing Dimension Type 2 will be considered for attributes where histori
 
 The source model uses Polish PLN amounts only. Monetary amounts use `NUMERIC(12,2)`, and VAT rates use `NUMERIC(4,2)`. E-commerce, payment, and refund gross amounts are represented in PLN.
 
+- The synthetic generator supports product VAT rates of 23.00%, 8.00%, 5.00%, and 0.00%.
+- Product rates come from the explicit, configurable category-to-rate mapping and are copied to order items as purchase-time snapshots; they are not randomly reassigned per item.
+- Shipping is treated as a separately priced delivery service with its own VAT rate, defaulting to 23.00% and configurable as a generator input. This is a synthetic-project simplification, not a complete implementation of Polish tax rules.
 - Net prices and net discounts are authoritative source values.
 - VAT and gross values are derived analytically.
 - Calculations use consistent two-decimal rounding.

@@ -1,28 +1,32 @@
-
 # Project Roadmap
 
 ## Stage 0 — Project Design
 
 - [x] Create GitHub repository
 - [x] Initialize local Git repository
-- [ ] Create project documentation
-- [ ] Define architecture
-- [ ] Define business processes
-- [ ] Define source entities
-- [ ] Define analytical model grains
-- [ ] Define initial KPI catalog
-- [ ] Finalize repository structure
+- [x] Create and review project documentation
+- [x] Define and finalize architecture
+- [x] Define business processes
+- [x] Define source entities
+- [x] Review consistency of source models and business processes
+- [x] Define analytical model grains
+- [x] Define initial KPI catalog
+- [x] Finalize repository structure
 
 ## Stage 1 — Synthetic Data Generation
 
-- [ ] Design source schemas
+- [ ] Design synthetic data generation approach
+- [ ] Apply the configurable initial baseline: 12-month history, 50,000 orders, 10,000 customers, 1,000 products, 3 warehouses, approximately 100,000 order items, and random seed 42
+- [ ] Require explicit history end date and incremental target date
+- [ ] Define warehouse assortments containing approximately 60% of the product catalog per warehouse
+- [ ] Initialize stock with opening inventory movements
 - [ ] Implement customer and product generation
 - [ ] Implement order and order item generation
 - [ ] Implement payment generation
 - [ ] Implement inventory generation
 - [ ] Implement shipment generation
 - [ ] Implement returns and refunds
-- [ ] Add realistic operational anomalies
+- [ ] Add configurable realistic operational anomalies
 - [ ] Support historical and incremental generation
 
 ## Stage 2 — Python Ingestion and PostgreSQL
@@ -42,7 +46,9 @@
 - [ ] Implement staging models
 - [ ] Implement intermediate models
 - [ ] Design dimensional model
+- [ ] Define fact and dimension grains
 - [ ] Implement facts and dimensions
+- [ ] Define initial KPI catalog
 - [ ] Implement incremental models where appropriate
 - [ ] Add dbt tests
 - [ ] Generate dbt documentation
