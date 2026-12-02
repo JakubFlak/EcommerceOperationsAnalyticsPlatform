@@ -54,6 +54,18 @@ Orders may have multiple payment attempts, shipments, and returns.
 
 An order represents a customer's purchase transaction.
 
+Guest checkout is supported. An order may therefore have no registered customer; in that case, `customer_id` is nullable. Registered customers may have multiple orders.
+
+An order contains multiple order items, and an order item identifies the purchased product and quantity. A product can appear in more than one order item across different orders. The order and order-item records support item-level fulfilment, return, and refund analysis.
+
+Shipping address fields are purchase-time snapshots stored on the order. They are not derived from the customer's current address.
+
+Products can have catalogue prices that change over time. The order item retains `unit_price_net` and `vat_rate` as purchase-time snapshots, so historical sales are not recalculated using the current catalogue price.
+
+Discounts are assigned to individual order items. `discount_amount_net` represents the net discount for the entire order line.
+
+The order header does not store independent totals or gross shipping fees. Financial totals are derived from order items and the shipping fee using the documented net and VAT calculation rules.
+
 Important business events:
 
 - Order creation
@@ -66,23 +78,27 @@ Orders may contain multiple items.
 
 An order may be fulfilled through multiple shipments.
 
+### Order Status History
+
+`orders.order_status` represents the current order status. `order_status_history` records status transitions using `changed_at` and contains the status after each transition.
+
+Status history is append-only and is not full event sourcing. Allowed status values and transitions will be defined during implementation.
+
+Order status is independent from payment status, inventory status, shipment status, delivery status, and return status. The order-status field must not be used as a substitute for the status of another business process.
+
 ## 4. Payments
 
 Payments are processed independently from the e-commerce order system.
 
-A single order may have multiple payment attempts.
+An order can have multiple payment attempts, but at most one attempt can succeed. Each attempt covers the full gross order amount in PLN. Possible attempt outcomes are pending, succeeded, failed, or cancelled.
 
-Possible payment outcomes:
+A failed or cancelled attempt does not automatically cancel the order and may be followed by another payment attempt. A pending attempt has no final processing timestamp. A successful attempt must have a processing timestamp.
 
-- Pending
-- Authorized
-- Captured
-- Failed
-- Cancelled
-- Partially refunded
-- Refunded
+A successful payment may receive one or more refunds. Refunds can be partial or full, and the sum of successful refunds cannot exceed the successful payment amount. Pending, failed, and cancelled refunds do not count toward the refunded amount.
 
-Payment transactions and refunds must be represented separately from order values.
+Payment status is independent from order status. The order status must not be used to determine whether payment has succeeded, failed, or is pending.
+
+The Payment Provider domain represents payment attempts and refund requests. It does not model split payments, chargebacks, authorizations or captures, provider fees, settlement batches, or accounting ledger entries.
 
 ## 5. Inventory
 
@@ -139,10 +155,10 @@ The platform should identify inconsistencies between independent systems.
 
 Examples:
 
-- A captured payment without a matching order.
+- A successful payment without a matching order.
 - A paid order without a successful payment transaction.
 - A shipment referencing an unknown order.
-- A refund exceeding the captured amount.
+- A refund exceeding the successful payment amount.
 - Inventory reservations exceeding available stock.
 
 These cases are important operational exceptions, not merely data-cleaning problems.

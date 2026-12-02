@@ -18,11 +18,15 @@ The project demonstrates practical competencies in:
 
 ## 2. Business Context
 
-The simulated company is an e-commerce retailer operating in Poland and the European Union.
+The simulated company is an e-commerce retailer operating exclusively in Poland.
 
 Initial business assumptions:
 
-- PLN is the primary reporting currency.
+- The company operates in PLN only.
+- No international sales or multi-currency support is included.
+- Polish VAT rates apply to products and shipping.
+- Guest checkout is supported.
+- Customer-facing discounts are assigned to individual order items.
 - The company sells physical products.
 - The company operates multiple warehouses.
 - Customers can use different payment methods.
@@ -57,19 +61,20 @@ Responsible for:
 - Products
 - Orders
 - Order items
-- Discounts
+- Item-level discounts
+- Order status history
 
-### 4.2 Payment System
+### 4.2 Payment Provider
 
 Responsible for:
 
-- Payment transactions
-- Payment attempts
-- Payment failures
-- Refund transactions
-- Payment status updates
+- Recording individual payment attempts and their outcomes.
+- Recording pending, failed, cancelled, and successful payments.
+- Recording refund requests and successful, partial, or full refund results.
 
-### 4.3 Inventory Management System
+The domain uses gross PLN amounts. Split payments, authorizations, captures, chargebacks, provider fees, settlement batches, and accounting records are outside scope.
+
+### 4.3 Warehouse Management System (WMS)
 
 Responsible for:
 
@@ -78,7 +83,7 @@ Responsible for:
 - Inventory reservations
 - Inventory movements
 
-### 4.4 Logistics System
+### 4.4 Logistics Provider
 
 Responsible for:
 
