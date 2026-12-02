@@ -8,15 +8,15 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
-.env
 
-# Secrets and local configuration
+# Environment variables and secrets
+.env
 .env.*
 !.env.example
 *.pem
 *.key
 
-# Local databases and generated data
+# Generated and local data
 data/
 *.db
 *.sqlite
@@ -37,7 +37,7 @@ dbt/target/
 dbt/dbt_packages/
 dbt/logs/
 
-# Docker / local volumes
+# Local database and Docker volumes
 volumes/
 postgres_data/
 

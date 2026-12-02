@@ -1,43 +1,67 @@
 
 # E-commerce Operations & Analytics Platform
 
-An end-to-end data platform simulating the operational data ecosystem of a medium-sized e-commerce business.
+An end-to-end data platform designed to integrate, transform, and analyze operational data from a simulated e-commerce business.
 
-## Project goals
+The project focuses on building reliable data pipelines and analytical models that support business-critical processes across order management, payments, inventory, logistics, and returns.
 
-The platform integrates data from multiple business systems and provides reliable analytical models for:
+## Business Context
 
-- Order management
-- Payment reconciliation
+The platform simulates a medium-sized e-commerce retailer operating in Poland and the European Union.
+
+Data originates from multiple independent business systems, each responsible for a different part of the order-to-cash process.
+
+The platform integrates these sources into a consistent analytical environment.
+
+## Key Business Areas
+
+- Order lifecycle and fulfillment
+- Payment processing and reconciliation
 - Inventory management
-- Shipment and delivery monitoring
+- Shipment and delivery performance
 - Returns and refunds
-- Business performance analysis
+- Revenue and profitability analysis
 - Data quality and pipeline reliability
 
 ## Architecture
 
 Python / Faker → PostgreSQL → dbt → Airflow → Power BI
 
-Docker Compose provides the local development environment.
-GitHub Actions handles automated validation and CI.
+Docker Compose provides a reproducible local environment, while GitHub Actions automates code validation and CI workflows.
 
-## Technology stack
+## Technology Stack
 
-- Python
-- PostgreSQL
-- dbt Core
-- Apache Airflow
-- Docker Compose
-- pytest
-- Power BI
-- GitHub Actions
+| Area | Technology |
+|---|---|
+| Data generation | Python, Faker |
+| Data ingestion | Python, Pydantic |
+| Database | PostgreSQL |
+| Data transformation | dbt Core, SQL |
+| Orchestration | Apache Airflow |
+| Environment | Docker Compose |
+| Testing | pytest, dbt tests |
+| CI/CD | GitHub Actions |
+| Visualization | Power BI |
+| Version control | Git, GitHub |
 
-## Project status
+## Project Status
 
-Stage 0 — Project Design
+**Current stage:** Project Design
+
+The project is being developed incrementally, with an emphasis on maintainability, data reliability, and realistic business logic.
 
 ## Documentation
 
-See the `docs/` directory for project specification, architecture,
-business processes, data dictionary and roadmap.
+- [Project Specification](docs/PROJECT_SPECIFICATION.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Business Processes](docs/BUSINESS_PROCESSES.md)
+- [Data Dictionary](docs/DATA_DICTIONARY.md)
+- [Roadmap](docs/ROADMAP.md)
+
+## Future Extensions
+
+A separate AI Analyst application is planned as a later extension.
+
+It will use natural language to query curated analytical datasets through a controlled, read-only SQL interface.
+
+Planned technologies include PydanticAI, Ollama, and Streamlit.
