@@ -26,7 +26,7 @@
 - [x] Implement inventory generation
 - [x] Implement shipment generation
 - [x] Implement returns and refunds
-- [ ] Add configurable realistic operational anomalies
+- [x] Add configurable realistic operational anomalies
 - [ ] Support historical and incremental generation
 
 ## Stage 2 — Python Ingestion and PostgreSQL

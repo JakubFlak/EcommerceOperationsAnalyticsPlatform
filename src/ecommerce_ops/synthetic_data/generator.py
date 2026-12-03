@@ -260,6 +260,7 @@ class SyntheticDataGenerator:
                         "shipment_events",
                         duplicate["shipment_event_id"],
                         f"Duplicate content of event {row['shipment_event_id']}",
+                        related_source_id=row["shipment_event_id"],
                     )
                 )
             self._schedule(
@@ -284,6 +285,7 @@ class SyntheticDataGenerator:
                     "shipment_events",
                     duplicate["shipment_event_id"],
                     f"Duplicate content of event {row['shipment_event_id']}",
+                    related_source_id=row["shipment_event_id"],
                 )
             )
 
@@ -656,19 +658,32 @@ class SyntheticDataGenerator:
             return True
 
         warehouse_id = context["warehouse_id"]
-        enough_stock = inventory.can_reserve(
-            context["items"],
-            warehouse_id,
-            self.state["on_hand"],
-            self.state["active_reserved"],
-        )
-        inconsistent = not enough_stock and selected(
+        required_by_product: dict[int, int] = {}
+        for item in context["items"]:
+            product_id = item["product_id"]
+            required_by_product[product_id] = (
+                required_by_product.get(product_id, 0) + item["quantity"]
+            )
+        shortage_by_product = {
+            product_id: quantity
+            - (
+                self.state["on_hand"].get(f"{warehouse_id}:{product_id}", 0)
+                - self.state["active_reserved"].get(f"{warehouse_id}:{product_id}", 0)
+            )
+            for product_id, quantity in required_by_product.items()
+        }
+        shortage_products = {
+            product_id: shortage
+            for product_id, shortage in shortage_by_product.items()
+            if shortage > 0
+        }
+        inconsistent = bool(shortage_products) and selected(
             self.config.anomalies,
             self.config.seed,
             "reservation_inconsistencies",
             str(order_id),
         )
-        if not enough_stock and not inconsistent:
+        if shortage_products and not inconsistent:
             if order_id not in self.state["waiting_orders"]:
                 self.state["waiting_orders"].append(order_id)
             return False
@@ -694,13 +709,17 @@ class SyntheticDataGenerator:
         if order_id in self.state["waiting_orders"]:
             self.state["waiting_orders"].remove(order_id)
         if inconsistent:
-            for reservation_id in reservation_ids:
+            for row in rows:
+                shortage = shortage_products.get(row["product_id"])
+                if shortage is None:
+                    continue
                 self.current_anomalies.append(
                     describe(
                         "reservation_inconsistencies",
                         "inventory_reservations",
-                        reservation_id,
-                        "Reservation was deliberately allowed despite insufficient available stock",
+                        row["reservation_id"],
+                        f"Reserved {row['quantity']} units with a {shortage}-unit "
+                        "shortfall for this product and warehouse",
                     )
                 )
         self._transition_order(order_id, "processing", at + timedelta(minutes=1))
@@ -756,19 +775,18 @@ class SyntheticDataGenerator:
         )
         if delayed:
             delay_days += rng.randint(2, 5)
+        delivery_at = _add_local_days(promised_at, delay_days)
+        if delayed:
             self.current_anomalies.append(
                 describe(
                     "delayed_shipments",
                     "shipments",
                     shipment_id,
-                    "Delivery scheduled after the immutable promised timestamp",
+                    f"Delivery scheduled for {_format_timestamp(delivery_at)}, after "
+                    f"the original promise {_format_timestamp(promised_at)}",
                 )
             )
-        self._schedule(
-            _add_local_days(promised_at, delay_days),
-            "shipment_delivered",
-            {"order_id": order_id},
-        )
+        self._schedule(delivery_at, "shipment_delivered", {"order_id": order_id})
 
     def _shipment_event(
         self, shipment_id: int, status: str, at: datetime, location: str | None
@@ -866,9 +884,10 @@ class SyntheticDataGenerator:
         self._emit("shipments", shipment)
         self._shipment_event(shipment["shipment_id"], "delivered", at, shipment["carrier"])
         self._transition_order(order_id, "delivered", at)
-        if selected(
+        partial_return_selected = selected(
             self.config.anomalies, self.config.seed, "partial_returns", str(order_id)
-        ):
+        ) and sum(item["quantity"] for item in context["items"]) > 1
+        if partial_return_selected:
             self._schedule(
                 _add_local_days(at, 2),
                 "return_requested",
@@ -948,7 +967,7 @@ class SyntheticDataGenerator:
         total_quantity = sum(item["quantity"] for item in candidate_items)
         maximum_return_quantity = min(selected_item["quantity"], total_quantity - 1)
         if maximum_return_quantity < 1:
-            maximum_return_quantity = selected_item["quantity"]
+            raise ValueError("A partial return requires more than one purchased unit")
         return_quantity = rng.randint(1, maximum_return_quantity)
         selected_items = [(selected_item, return_quantity)]
         return_item_rows: list[dict[str, Any]] = []
@@ -966,6 +985,14 @@ class SyntheticDataGenerator:
             self._emit("return_items", return_item)
         context["return_items"] = return_item_rows
         self._emit("returns", row)
+        self.current_anomalies.append(
+            describe(
+                "partial_returns",
+                "returns",
+                return_id,
+                f"Returned {return_quantity} of {total_quantity} purchased units",
+            )
+        )
         self._schedule(at + timedelta(days=1), "return_approved", {"order_id": order_id})
         payment_id = context["successful_payment_id"]
         if payment_id is not None:

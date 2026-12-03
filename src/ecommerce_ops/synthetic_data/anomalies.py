@@ -16,10 +16,19 @@ def selected(config: Any, seed: int, category: str, key: str) -> bool:
     return Decimal(str(value)) < rate
 
 
-def describe(category: str, entity: str, source_id: int, detail: str) -> dict[str, Any]:
-    return {
+def describe(
+    category: str,
+    entity: str,
+    source_id: int,
+    detail: str,
+    related_source_id: int | None = None,
+) -> dict[str, Any]:
+    anomaly: dict[str, Any] = {
         "category": category,
         "entity": entity,
         "source_id": source_id,
         "detail": detail,
     }
+    if related_source_id is not None:
+        anomaly["related_source_id"] = related_source_id
+    return anomaly

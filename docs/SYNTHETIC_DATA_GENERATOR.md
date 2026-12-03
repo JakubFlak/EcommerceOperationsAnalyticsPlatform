@@ -205,12 +205,35 @@ refund record and cannot exceed the successful payment amount.
 
 Anomalies are disabled by default and have no implicit rates. To enable one, list its
 category under `anomalies.enabled` and provide an explicit rate for it under
-`anomalies.rates`. Supported categories are `failed_payment_attempts`,
-`delayed_shipments`, `late_arriving_updates`, `duplicate_events`, `partial_returns`, and
-`reservation_inconsistencies`. Injected cases are written to that batch's
-`anomalies.json`. Late-arriving movement and tracking rows retain their original
-`occurred_at` while their existing source `created_at` reflects the later arrival; no
-source columns are added.
+`anomalies.rates`. Each enabled rate must be finite and greater than 0 and at most 1;
+configure a rate of 1 for every eligible record, or omit the category to disable it.
+Random selection is stable for the configured seed and source key, including when a run
+is resumed. Supported categories are `failed_payment_attempts`, `delayed_shipments`,
+`late_arriving_updates`, `duplicate_events`, `partial_returns`, and
+`reservation_inconsistencies`.
+
+The categories represent separate operational cases:
+
+- `failed_payment_attempts` creates a retryable failed payment attempt with its own
+  payment ID. It does not alter the successful attempt or the order's gross amount.
+- `delayed_shipments` schedules confirmed delivery after the immutable
+  `promised_delivery_at`, affecting on-time delivery metrics.
+- `late_arriving_updates` delays the batch emission of eligible movement and tracking
+  rows. Their original `occurred_at` remains unchanged; the existing source
+  `created_at` records the later arrival.
+- `duplicate_events` creates a second shipment event with matching event content and a
+  distinct event ID. Its `anomalies.json` record identifies the original event, so it is
+  distinguishable from separate lifecycle events occurring at different times.
+- `partial_returns` requests fewer units than the order purchased. Orders with only one
+  purchased unit are not eligible because a partial return would be impossible.
+- `reservation_inconsistencies` permits a reservation only when available stock is
+  insufficient. Only the affected product/warehouse reservation lines are identified
+  as anomalous; other order lines and relationships remain subject to normal validation.
+
+Injected cases are written to the batch's `anomalies.json` with the affected entity and
+source ID. These records let dataset validation recognize intentional cases without
+disabling unrelated relationship, quantity, or lifecycle checks. No source columns or
+entities are added.
 
 ## Validation and limitations
 

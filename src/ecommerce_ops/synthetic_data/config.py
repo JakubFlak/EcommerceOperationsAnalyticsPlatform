@@ -60,7 +60,7 @@ class AnomalyConfig(BaseModel):
         if set(self.rates) != self.enabled:
             raise ValueError("Provide exactly one explicit rate for each enabled anomaly")
         for name, rate in self.rates.items():
-            if rate <= 0 or rate > 1:
+            if not rate.is_finite() or rate <= 0 or rate > 1:
                 raise ValueError(f"Anomaly rate for {name} must be greater than 0 and at most 1")
         return self
 

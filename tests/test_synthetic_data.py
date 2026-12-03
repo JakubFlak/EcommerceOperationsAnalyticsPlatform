@@ -13,10 +13,12 @@ import pytest
 from ecommerce_ops.synthetic_data.catalog import _select_products
 from ecommerce_ops.synthetic_data.config import (
     ALLOWED_VAT_RATES,
+    AnomalyConfig,
     PRODUCT_CATEGORIES,
     PRODUCT_SUBCATEGORIES,
     GeneratorConfig,
 )
+from ecommerce_ops.synthetic_data.anomalies import selected
 from ecommerce_ops.synthetic_data.generator import (
     SyntheticDataGenerator,
     WARSAW,
@@ -75,6 +77,42 @@ def test_same_seed_generates_identical_batches_and_manifest(tmp_path: Path) -> N
     SyntheticDataGenerator(config_right).run(date(2026, 1, 12))
 
     assert _batch_files(left / "batches") == _batch_files(right / "batches")
+
+
+def test_anomalies_are_disabled_by_default_and_require_valid_explicit_rates(
+    tmp_path: Path,
+) -> None:
+    config = small_config(tmp_path / "default-anomalies")
+    assert config.anomalies.enabled == set()
+    assert config.anomalies.rates == {}
+    SyntheticDataGenerator(config).run(date(2026, 1, 12))
+    _, default_anomalies = load_dataset(config.output_dir)
+    assert default_anomalies == []
+
+    with pytest.raises(ValueError, match="explicit rate"):
+        AnomalyConfig(enabled={"delayed_shipments"})
+    with pytest.raises(ValueError, match="explicit rate"):
+        AnomalyConfig(
+            enabled={"delayed_shipments"},
+            rates={"delayed_shipments": Decimal("0.5"), "partial_returns": Decimal("0.2")},
+        )
+    with pytest.raises(ValueError, match="Unknown anomaly"):
+        AnomalyConfig(enabled={"new_category"}, rates={"new_category": Decimal("0.5")})
+    for rate in ("0", "-0.1", "1.01", "NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ValueError, match="rate"):
+            AnomalyConfig(
+                enabled={"delayed_shipments"},
+                rates={"delayed_shipments": Decimal(rate)},
+            )
+
+
+def test_anomaly_selection_is_stable_for_a_seed_and_key() -> None:
+    anomaly_config = AnomalyConfig(
+        enabled={"failed_payment_attempts"},
+        rates={"failed_payment_attempts": Decimal("0.5")},
+    )
+    first = selected(anomaly_config, 42, "failed_payment_attempts", "order-17")
+    assert selected(anomaly_config, 42, "failed_payment_attempts", "order-17") is first
 
 
 def test_resume_matches_uninterrupted_generation(tmp_path: Path) -> None:
@@ -1047,6 +1085,40 @@ def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
     )
     assert all(order["order_status"] == "delivered" for order in data["orders"])
     assert any(item["category"] == "failed_payment_attempts" for item in anomaly_records)
+    assert {
+        "delayed_shipments",
+        "late_arriving_updates",
+        "duplicate_events",
+        "partial_returns",
+    }.issubset({item["category"] for item in anomaly_records})
+    shipments_by_id = {row["shipment_id"]: row for row in data["shipments"]}
+    assert all(
+        datetime.fromisoformat(shipments_by_id[item["source_id"]]["delivered_at"].replace("Z", "+00:00"))
+        > datetime.fromisoformat(shipments_by_id[item["source_id"]]["promised_delivery_at"].replace("Z", "+00:00"))
+        for item in anomaly_records
+        if item["category"] == "delayed_shipments"
+    )
+    events_by_id = {row["shipment_event_id"]: row for row in data["shipment_events"]}
+    for item in anomaly_records:
+        if item["category"] == "duplicate_events":
+            duplicate = events_by_id[item["source_id"]]
+            original = events_by_id[item["related_source_id"]]
+            assert {
+                key: value for key, value in duplicate.items() if key != "shipment_event_id"
+            } == {
+                key: value for key, value in original.items() if key != "shipment_event_id"
+            }
+        elif item["category"] == "late_arriving_updates":
+            source = (
+                events_by_id[item["source_id"]]
+                if item["entity"] == "shipment_events"
+                else next(
+                    row
+                    for row in data["inventory_movements"]
+                    if row["movement_id"] == item["source_id"]
+                )
+            )
+            assert source["created_at"] > source["occurred_at"]
     original_quantities = {}
     for item in data["order_items"]:
         original_quantities[item["order_id"]] = (
@@ -1063,6 +1135,12 @@ def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
         returned_quantities[order_id] < original_quantities[order_id]
         for order_id in returned_quantities
     )
+    partial_return_ids = {
+        item["source_id"]
+        for item in anomaly_records
+        if item["category"] == "partial_returns"
+    }
+    assert partial_return_ids == {row["return_id"] for row in data["returns"]}
 
     late_movements = [
         row
@@ -1280,6 +1358,326 @@ def test_return_validation_catches_cross_order_quantities_and_restock_errors(
     )
     with pytest.raises(DatasetValidationError, match="invalid inventory movement"):
         validate_dataset(invalid_restock, anomalies)
+
+
+def _reservation_validation_fixture() -> tuple[
+    dict[str, list[dict[str, Any]]], list[dict[str, Any]]
+]:
+    data: dict[str, list[dict[str, Any]]] = {
+        entity: [] for entity in ENTITY_COLUMNS
+    }
+    data["products"] = [{"product_id": 1, "sku": "SKU-1"}]
+    data["warehouses"] = [{"warehouse_id": 1}]
+    data["orders"] = [
+        {
+            "order_id": 1,
+            "customer_id": None,
+            "created_at": "2026-01-01T00:00:00Z",
+            "order_status": "confirmed",
+            "cancelled_at": None,
+            "completed_at": None,
+            "updated_at": "2026-01-01T00:10:00Z",
+        }
+    ]
+    data["order_items"] = [
+        {
+            "order_item_id": 1,
+            "order_id": 1,
+            "product_id": 1,
+            "quantity": 5,
+            "unit_price_net": "10.00",
+            "vat_rate": "23.00",
+            "discount_amount_net": "0.00",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": None,
+        }
+    ]
+    data["order_status_history"] = [
+        {
+            "order_status_history_id": 1,
+            "order_id": 1,
+            "order_status": "created",
+            "changed_at": "2026-01-01T00:00:00Z",
+        },
+        {
+            "order_status_history_id": 2,
+            "order_id": 1,
+            "order_status": "confirmed",
+            "changed_at": "2026-01-01T00:10:00Z",
+        },
+    ]
+    data["inventory_reservations"] = [
+        {
+            "reservation_id": 1,
+            "order_id": 1,
+            "warehouse_id": 1,
+            "product_id": 1,
+            "quantity": 5,
+            "reservation_status": "fulfilled",
+            "created_at": "2026-01-01T00:20:00Z",
+            "updated_at": "2026-01-01T00:40:00Z",
+            "released_at": "2026-01-01T00:40:00Z",
+        }
+    ]
+    data["inventory_movements"] = [
+        {
+            "movement_id": 1,
+            "warehouse_id": 1,
+            "product_id": 1,
+            "movement_type": "outbound",
+            "quantity_change": -5,
+            "reference_type": "order",
+            "reference_id": 1,
+            "occurred_at": "2026-01-01T00:40:00Z",
+            "created_at": "2026-01-01T00:40:00Z",
+        },
+        {
+            "movement_id": 2,
+            "warehouse_id": 1,
+            "product_id": 1,
+            "movement_type": "inbound",
+            "quantity_change": 5,
+            "reference_type": "scheduled_replenishment",
+            "reference_id": None,
+            "occurred_at": "2026-01-01T00:50:00Z",
+            "created_at": "2026-01-01T00:50:00Z",
+        },
+    ]
+    anomalies = [
+        {
+            "category": "reservation_inconsistencies",
+            "entity": "inventory_reservations",
+            "source_id": 1,
+            "detail": "Reserved 5 units with a 5-unit shortfall",
+        }
+    ]
+    return data, anomalies
+
+
+def test_reservation_allowance_expires_after_replenishment() -> None:
+    data, anomalies = _reservation_validation_fixture()
+    validate_dataset(data, anomalies)
+
+    data["inventory_movements"].append(
+        {
+            "movement_id": 3,
+            "warehouse_id": 1,
+            "product_id": 1,
+            "movement_type": "outbound",
+            "quantity_change": -1,
+            "reference_type": None,
+            "reference_id": None,
+            "occurred_at": "2026-01-01T01:00:00Z",
+            "created_at": "2026-01-01T01:00:00Z",
+        }
+    )
+    with pytest.raises(DatasetValidationError, match="negative on-hand stock"):
+        validate_dataset(data, anomalies)
+
+
+@pytest.mark.parametrize("terminal_status", ["fulfilled", "released", "cancelled"])
+def test_terminal_anomalous_reservation_does_not_exempt_active_reservations(
+    terminal_status: str,
+) -> None:
+    data, anomalies = _reservation_validation_fixture()
+    data["inventory_reservations"][0]["reservation_status"] = terminal_status
+    data["orders"].append(
+        {
+            "order_id": 2,
+            "customer_id": None,
+            "created_at": "2026-01-01T01:00:00Z",
+            "order_status": "confirmed",
+            "cancelled_at": None,
+            "completed_at": None,
+            "updated_at": "2026-01-01T01:10:00Z",
+        }
+    )
+    data["order_items"].append(
+        {
+            "order_item_id": 2,
+            "order_id": 2,
+            "product_id": 1,
+            "quantity": 2,
+            "unit_price_net": "10.00",
+            "vat_rate": "23.00",
+            "discount_amount_net": "0.00",
+            "created_at": "2026-01-01T01:00:00Z",
+            "updated_at": None,
+        }
+    )
+    data["order_status_history"].extend(
+        [
+            {
+                "order_status_history_id": 3,
+                "order_id": 2,
+                "order_status": "created",
+                "changed_at": "2026-01-01T01:00:00Z",
+            },
+            {
+                "order_status_history_id": 4,
+                "order_id": 2,
+                "order_status": "confirmed",
+                "changed_at": "2026-01-01T01:10:00Z",
+            },
+        ]
+    )
+    data["inventory_reservations"].append(
+        {
+            "reservation_id": 2,
+            "order_id": 2,
+            "warehouse_id": 1,
+            "product_id": 1,
+            "quantity": 2,
+            "reservation_status": "active",
+            "created_at": "2026-01-01T01:20:00Z",
+            "updated_at": None,
+            "released_at": None,
+        }
+    )
+
+    with pytest.raises(
+        DatasetValidationError, match="active reservations exceed on-hand stock"
+    ):
+        validate_dataset(data, anomalies)
+
+
+def test_reservation_anomaly_is_scoped_to_the_actual_shortage(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "reservation-anomaly"
+    config = small_config(
+        output_dir,
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 1),
+        customer_count=0,
+        product_count=1,
+        warehouse_count=1,
+        assortment_share=Decimal("1"),
+        opening_stock_quantity=1,
+        order_count=30,
+        order_item_count=30,
+        guest_order_rate=Decimal("1"),
+        incremental_orders_per_day=Decimal("0"),
+        incremental_customers_per_day=Decimal("0"),
+        anomalies={
+            "enabled": ["reservation_inconsistencies"],
+            "rates": {"reservation_inconsistencies": "1"},
+        },
+    )
+    SyntheticDataGenerator(config).run(date(2026, 1, 3))
+    data, anomalies = load_dataset(output_dir)
+    reservation_anomalies = [
+        item for item in anomalies if item["category"] == "reservation_inconsistencies"
+    ]
+    assert reservation_anomalies
+    validate_dataset(data, anomalies)
+
+    excessive_outbound = copy.deepcopy(data)
+    anomalous_reservations = {
+        item["source_id"] for item in reservation_anomalies
+    }
+    reservation_by_id = {
+        row["reservation_id"]: row for row in data["inventory_reservations"]
+    }
+    anomalous_pairs = {
+        (reservation_by_id[reservation_id]["warehouse_id"],
+         reservation_by_id[reservation_id]["product_id"])
+        for reservation_id in anomalous_reservations
+    }
+    affected_movement = next(
+        row
+        for row in reversed(excessive_outbound["inventory_movements"])
+        if row["movement_type"] == "outbound"
+        and (row["warehouse_id"], row["product_id"]) in anomalous_pairs
+    )
+    affected_movement["quantity_change"] -= 1
+    with pytest.raises(DatasetValidationError, match="negative on-hand stock"):
+        validate_dataset(excessive_outbound, anomalies)
+
+    corrupted = copy.deepcopy(data)
+    corrupted["order_items"][0]["product_id"] = 999_999
+    with pytest.raises(DatasetValidationError, match="has no products parent"):
+        validate_dataset(corrupted, anomalies)
+
+    marked_ids = {item["source_id"] for item in reservation_anomalies}
+    unmarked_reservation = next(
+        row for row in data["inventory_reservations"] if row["reservation_id"] not in marked_ids
+    )
+    invalid_marker = copy.deepcopy(anomalies)
+    invalid_marker.append(
+        {
+            "category": "reservation_inconsistencies",
+            "entity": "inventory_reservations",
+            "source_id": unmarked_reservation["reservation_id"],
+            "detail": "invalidly excused reservation",
+        }
+    )
+    with pytest.raises(DatasetValidationError, match="does not identify a real stock shortfall"):
+        validate_dataset(data, invalid_marker)
+
+
+def test_duplicate_tracking_events_need_explicit_anomaly_link(
+    tmp_path: Path,
+) -> None:
+    anomalies_config = {
+        "enabled": ["duplicate_events"],
+        "rates": {"duplicate_events": "1"},
+    }
+    output_dir = tmp_path / "duplicate-events"
+    config = small_config(output_dir, anomalies=anomalies_config)
+    SyntheticDataGenerator(config).run(date(2026, 1, 12))
+    data, anomalies = load_dataset(output_dir)
+    duplicate_records = [
+        item for item in anomalies if item["category"] == "duplicate_events"
+    ]
+    assert duplicate_records
+    validate_dataset(data, anomalies)
+
+    with pytest.raises(DatasetValidationError, match="without a matching duplicate_events"):
+        validate_dataset(data, [item for item in anomalies if item["category"] != "duplicate_events"])
+
+
+def test_partial_return_anomaly_skips_orders_with_only_one_unit(
+    tmp_path: Path,
+) -> None:
+    config = small_config(
+        tmp_path / "single-unit-return",
+        anomalies={"enabled": ["partial_returns"], "rates": {"partial_returns": "1"}},
+    )
+    generator = SyntheticDataGenerator(config)
+    shipment = {
+        "shipment_id": 1,
+        "order_id": 1,
+        "warehouse_id": 1,
+        "carrier": "InPost",
+        "tracking_number": "TRK-1",
+        "shipment_status": "out_for_delivery",
+        "promised_delivery_at": "2026-01-05T12:00:00Z",
+        "shipped_at": "2026-01-02T12:00:00Z",
+        "delivered_at": None,
+        "created_at": "2026-01-02T09:00:00Z",
+        "updated_at": "2026-01-04T12:00:00Z",
+    }
+    generator.state["orders"]["1"] = {
+        "order": {
+            "order_id": 1,
+            "order_status": "shipped",
+            "created_at": "2026-01-02T09:00:00Z",
+            "updated_at": "2026-01-02T12:00:00Z",
+            "completed_at": None,
+        },
+        "items": [{"order_item_id": 1, "product_id": 1, "quantity": 1}],
+        "successful_payment_id": 1,
+        "shipment_id": 1,
+        "shipment": shipment,
+        "return_id": None,
+    }
+    generator.current_records = {}
+
+    generator._handle_shipment_delivered(1, datetime(2026, 1, 5, 12, tzinfo=timezone.utc))
+
+    assert "1" not in generator.state["orders"]
+    assert not any(event[2] == "return_requested" for event in generator.queue)
 
 
 def test_repeated_target_verifies_and_skips_completed_batch(tmp_path: Path) -> None:

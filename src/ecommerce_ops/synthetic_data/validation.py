@@ -207,6 +207,83 @@ def validate_dataset(
             if value is not None and value not in ids_by_entity[parent]:
                 issues.append(f"{entity}.{column}={value} has no {parent} parent")
 
+    anomaly_entities = {
+        "failed_payment_attempts": "payments",
+        "delayed_shipments": "shipments",
+        "late_arriving_updates": None,
+        "duplicate_events": "shipment_events",
+        "partial_returns": "returns",
+        "reservation_inconsistencies": "inventory_reservations",
+    }
+    anomaly_ids: dict[str, set[int]] = defaultdict(set)
+    anomaly_sources = {
+        entity: {
+            row[PRIMARY_KEYS[entity]]: row
+            for row in current[entity]
+        }
+        for entity in ENTITY_COLUMNS
+    }
+    valid_duplicate_event_ids: set[int] = set()
+    for anomaly in anomalies:
+        category = anomaly.get("category")
+        entity = anomaly.get("entity")
+        source_id = anomaly.get("source_id")
+        expected_entity = anomaly_entities.get(category)
+        if expected_entity is None and category == "late_arriving_updates":
+            if entity not in {"shipment_events", "inventory_movements"}:
+                issues.append("late_arriving_updates anomaly has an invalid entity")
+                continue
+        elif expected_entity is None:
+            issues.append(f"unknown anomaly category {category}")
+            continue
+        elif entity != expected_entity:
+            issues.append(f"{category} anomaly has an invalid entity")
+            continue
+        if not isinstance(source_id, int) or isinstance(source_id, bool):
+            issues.append(f"{category} anomaly has an invalid source_id")
+            continue
+        source = anomaly_sources[entity].get(source_id)
+        if source is None:
+            issues.append(f"{category} anomaly references unknown {entity} row {source_id}")
+            continue
+        anomaly_ids[category].add(source_id)
+        if category == "failed_payment_attempts" and source["payment_status"] != "failed":
+            issues.append(f"failed_payment_attempts anomaly references non-failed payment {source_id}")
+        elif category == "delayed_shipments":
+            promised = _timestamp(source["promised_delivery_at"])
+            delivered = _timestamp(source["delivered_at"])
+            if delivered is not None and promised is not None and delivered <= promised:
+                issues.append(f"delayed shipment {source_id} was not delivered after its promise")
+        elif category == "late_arriving_updates":
+            created = _timestamp(source["created_at"])
+            occurred = _timestamp(source["occurred_at"])
+            if created is None or occurred is None or created <= occurred:
+                issues.append(f"late-arriving {entity} row {source_id} has no later created_at")
+        elif category == "duplicate_events":
+            related_id = anomaly.get("related_source_id")
+            original = anomaly_sources["shipment_events"].get(related_id)
+            primary_key = PRIMARY_KEYS["shipment_events"]
+            if (
+                not isinstance(related_id, int)
+                or isinstance(related_id, bool)
+                or related_id >= source_id
+                or related_id == source_id
+                or original is None
+                or any(
+                    source[column] != original[column]
+                    for column in source
+                    if column != primary_key
+                )
+            ):
+                issues.append(
+                    f"duplicate_events anomaly for event {source_id} lacks matching source content"
+                )
+            else:
+                valid_duplicate_event_ids.add(source_id)
+        elif category == "partial_returns":
+            if not isinstance(anomaly.get("detail"), str) or not anomaly["detail"]:
+                issues.append(f"partial_returns anomaly for return {source_id} lacks detail")
+
     customers = current["customers"]
     customer_ids = [row["customer_id"] for row in customers]
     if len(customer_ids) != len(set(customer_ids)):
@@ -380,14 +457,21 @@ def validate_dataset(
         event_by_shipment[event["shipment_id"]].append(event)
     for shipment_id, events in event_by_shipment.items():
         previous = "created"
-        seen_event_content: set[tuple[str, str, str | None]] = set()
+        seen_event_content: set[tuple[str | None, ...]] = set()
         for event in sorted(events, key=lambda row: (row["occurred_at"], row["shipment_event_id"])):
             signature = (
                 event["event_type"],
+                event["event_description"],
                 event["occurred_at"],
                 event["event_location"],
+                event["created_at"],
             )
             if signature in seen_event_content:
+                if event["shipment_event_id"] not in valid_duplicate_event_ids:
+                    issues.append(
+                        f"shipment {shipment_id} has duplicate tracking event content "
+                        "without a matching duplicate_events anomaly"
+                    )
                 continue
             seen_event_content.add(signature)
             status = event["event_type"]
@@ -486,6 +570,20 @@ def validate_dataset(
     for order_item_id, quantity in returned_by_item.items():
         if order_item_id in item_by_id and quantity > item_by_id[order_item_id]["quantity"]:
             issues.append(f"returned quantity exceeds purchased quantity for item {order_item_id}")
+    for return_id in anomaly_ids["partial_returns"]:
+        return_row = returns.get(return_id)
+        if return_row is None:
+            continue
+        returned_quantity = sum(
+            item["quantity"] for item in return_items_by_return.get(return_id, [])
+        )
+        purchased_quantity = sum(
+            item["quantity"] for item in items_by_order[return_row["order_id"]]
+        )
+        if returned_quantity <= 0 or returned_quantity >= purchased_quantity:
+            issues.append(
+                f"partial_returns anomaly for return {return_id} is not a partial return"
+            )
 
     refund_totals: dict[int, Decimal] = defaultdict(Decimal)
     for refund in current["refunds"]:
@@ -546,20 +644,80 @@ def validate_dataset(
         if payment_id in payments and total > Decimal(payments[payment_id]["amount_gross"]):
             issues.append(f"successful refunds exceed payment {payment_id}")
 
-    reservation_anomaly_ids = {
-        int(item["source_id"])
-        for item in anomalies
-        if item.get("category") == "reservation_inconsistencies"
-        and item.get("entity") == "inventory_reservations"
-    }
+    reservation_anomaly_ids = anomaly_ids["reservation_inconsistencies"]
     reservation_by_id = {
         row["reservation_id"]: row for row in current["inventory_reservations"]
     }
-    anomaly_order_ids = {
-        reservation_by_id[reservation_id]["order_id"]
-        for reservation_id in reservation_anomaly_ids
-        if reservation_id in reservation_by_id
-    }
+    reservation_groups: dict[tuple[int, int, int, str], list[dict[str, Any]]] = defaultdict(list)
+    for reservation in current["inventory_reservations"]:
+        reservation_groups[
+            (
+                reservation["order_id"],
+                reservation["warehouse_id"],
+                reservation["product_id"],
+                reservation["created_at"],
+            )
+        ].append(reservation)
+    anomalous_reserved: dict[tuple[int, int], int] = defaultdict(int)
+    anomaly_shortfall_events: list[tuple[datetime, tuple[int, int], int]] = []
+    valid_reservation_anomaly_ids: set[int] = set()
+    for (order_id, warehouse_id, product_id, created_at), group in reservation_groups.items():
+        created = _timestamp(created_at)
+        if created is None:
+            continue
+        pair = (warehouse_id, product_id)
+        on_hand_at_reservation = sum(
+            movement["quantity_change"]
+            for movement in tables["inventory_movements"]
+            if (movement["warehouse_id"], movement["product_id"]) == pair
+            and _timestamp(movement["occurred_at"]) is not None
+            and _timestamp(movement["occurred_at"]) <= created
+        )
+        previously_reserved = 0
+        for other in current["inventory_reservations"]:
+            if (
+                (other["warehouse_id"], other["product_id"]) != pair
+                or other["order_id"] == order_id
+            ):
+                continue
+            other_created = _timestamp(other["created_at"])
+            other_updated = _timestamp(other["updated_at"])
+            if (
+                other_created is not None
+                and other_created <= created
+                and (other_updated is None or other_updated > created)
+            ):
+                previously_reserved += other["quantity"]
+        required = sum(row["quantity"] for row in group)
+        available = on_hand_at_reservation - previously_reserved
+        existing_shortfall = max(0, -available)
+        shortfall = max(0, required - available)
+        incremental_shortfall = shortfall - existing_shortfall
+        marked = {row["reservation_id"] for row in group} & reservation_anomaly_ids
+        if marked and shortfall == 0:
+            issues.append(
+                f"reservation anomaly for order {order_id} product {product_id} "
+                "does not identify a real stock shortfall"
+            )
+        elif marked and shortfall > 0:
+            group_ids = {row["reservation_id"] for row in group}
+            if marked != group_ids:
+                issues.append(
+                    f"reservation anomaly for order {order_id} product {product_id} "
+                    "does not identify every reservation line"
+                )
+            valid_reservation_anomaly_ids.update(marked)
+            anomalous_reserved[pair] += sum(
+                row["quantity"]
+                for row in group
+                if row["reservation_id"] in marked
+                and row["reservation_status"] == "active"
+            )
+            anomaly_shortfall_events.append((created, pair, incremental_shortfall))
+    for reservation_id in reservation_anomaly_ids.difference(valid_reservation_anomaly_ids):
+        if reservation_id not in reservation_by_id:
+            issues.append(f"reservation anomaly references unknown reservation {reservation_id}")
+
     stock: dict[tuple[int, int], int] = defaultdict(int)
     movement_refs: set[tuple[str, int, int, int, int]] = set()
     movements_by_return_item: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -598,28 +756,36 @@ def validate_dataset(
             movement_refs.add(reference)
 
     running_stock: dict[tuple[int, int], int] = defaultdict(int)
-    anomaly_shortage_pairs: set[tuple[int, int]] = set()
-    for movement_row in sorted(
+    active_anomaly_shortfall: dict[tuple[int, int], int] = defaultdict(int)
+    ordered_shortfalls = iter(sorted(anomaly_shortfall_events))
+    next_shortfall = next(ordered_shortfalls, None)
+    ordered_movements = sorted(
         tables["inventory_movements"],
         key=lambda row: (row["occurred_at"], row["movement_id"]),
-    ):
+    )
+    for movement_row in ordered_movements:
+        movement_at = _timestamp(movement_row["occurred_at"])
+        while (
+            next_shortfall is not None
+            and movement_at is not None
+            and next_shortfall[0] < movement_at
+        ):
+            _, shortfall_pair, shortfall = next_shortfall
+            active_anomaly_shortfall[shortfall_pair] += shortfall
+            next_shortfall = next(ordered_shortfalls, None)
         pair = (movement_row["warehouse_id"], movement_row["product_id"])
+        if movement_row["quantity_change"] > 0:
+            active_anomaly_shortfall[pair] = max(
+                0,
+                active_anomaly_shortfall[pair] - movement_row["quantity_change"],
+            )
         running_stock[pair] += movement_row["quantity_change"]
         if running_stock[pair] < 0:
-            is_anomaly_dispatch = (
-                movement_row["reference_type"] == "order"
-                and movement_row["reference_id"] in anomaly_order_ids
-            )
-            if is_anomaly_dispatch:
-                anomaly_shortage_pairs.add(pair)
-            elif pair not in anomaly_shortage_pairs:
+            if -running_stock[pair] > active_anomaly_shortfall.get(pair, 0):
                 issues.append(f"negative on-hand stock for warehouse/product {pair}")
                 running_stock[pair] = 0
-        elif running_stock[pair] >= 0:
-            anomaly_shortage_pairs.discard(pair)
 
     reserved: dict[tuple[int, int], int] = defaultdict(int)
-    anomalous_reserved: dict[tuple[int, int], int] = defaultdict(int)
     for reservation in current["inventory_reservations"]:
         if reservation["reservation_status"] not in RESERVATION_STATUSES:
             issues.append(
@@ -631,8 +797,6 @@ def validate_dataset(
         if reservation["reservation_status"] == "active":
             pair = (reservation["warehouse_id"], reservation["product_id"])
             reserved[pair] += reservation["quantity"]
-            if reservation["reservation_id"] in reservation_anomaly_ids:
-                anomalous_reserved[pair] += reservation["quantity"]
     for pair, quantity in reserved.items():
         if quantity - anomalous_reserved[pair] > stock.get(pair, 0):
             issues.append(f"active reservations exceed on-hand stock for {pair}")
