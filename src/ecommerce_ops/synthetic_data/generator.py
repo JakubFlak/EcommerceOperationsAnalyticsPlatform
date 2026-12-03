@@ -685,6 +685,10 @@ class SyntheticDataGenerator:
         context = self.state["orders"][str(order_id)]
         if context["order"]["order_status"] != "processing":
             return
+        if context["successful_payment_id"] is None:
+            raise ValueError(f"Order {order_id} cannot be shipped without a successful payment")
+        if not self.state["active_reservations"].get(str(order_id)):
+            raise ValueError(f"Order {order_id} cannot be shipped without an active reservation")
         if context["shipment_id"] is not None:
             raise ValueError(f"Order {order_id} already has a shipment")
         rng = self._rng("shipment", order_id)
@@ -750,8 +754,9 @@ class SyntheticDataGenerator:
         shipment = context.get("shipment")
         if shipment is None:
             shipment = self._shipment_for(order_id)
-        shipment["shipment_status"] = "label_created"
-        shipment["updated_at"] = _format_timestamp(at)
+        fulfillment.apply_shipment_transition(
+            shipment, "label_created", _format_timestamp(at)
+        )
         self._emit("shipments", shipment)
         self._shipment_event(shipment["shipment_id"], "label_created", at, None)
 
@@ -769,13 +774,15 @@ class SyntheticDataGenerator:
         reservation_rows = self.state["active_reservations"].get(str(order_id))
         if not reservation_rows:
             raise ValueError(f"Shipment for order {order_id} has no active reservation")
-        shipment["shipment_status"] = "in_transit"
         shipment["shipped_at"] = _format_timestamp(at)
-        shipment["updated_at"] = _format_timestamp(at)
+        fulfillment.apply_shipment_transition(
+            shipment, "in_transit", _format_timestamp(at)
+        )
         self._emit("shipments", shipment)
         reservation_rows = inventory.update_reservations(
             reservation_rows, "fulfilled", _format_timestamp(at)
         )
+        context["reservations"] = reservation_rows
         warehouse_id = context["warehouse_id"]
         for reservation in reservation_rows:
             key = f"{warehouse_id}:{reservation['product_id']}"
@@ -807,8 +814,9 @@ class SyntheticDataGenerator:
         shipment = self._shipment_for(order_id)
         if shipment["shipment_status"] != "in_transit":
             return
-        shipment["shipment_status"] = "out_for_delivery"
-        shipment["updated_at"] = _format_timestamp(at)
+        fulfillment.apply_shipment_transition(
+            shipment, "out_for_delivery", _format_timestamp(at)
+        )
         self._emit("shipments", shipment)
         self._shipment_event(shipment["shipment_id"], "out_for_delivery", at, shipment["carrier"])
 
@@ -817,9 +825,10 @@ class SyntheticDataGenerator:
         shipment = self._shipment_for(order_id)
         if shipment["shipment_status"] not in {"out_for_delivery", "delivery_failed"}:
             return
-        shipment["shipment_status"] = "delivered"
         shipment["delivered_at"] = _format_timestamp(at)
-        shipment["updated_at"] = _format_timestamp(at)
+        fulfillment.apply_shipment_transition(
+            shipment, "delivered", _format_timestamp(at)
+        )
         self._emit("shipments", shipment)
         self._shipment_event(shipment["shipment_id"], "delivered", at, shipment["carrier"])
         self._transition_order(order_id, "delivered", at)
@@ -831,16 +840,61 @@ class SyntheticDataGenerator:
                 "return_requested",
                 {"order_id": order_id},
             )
-            self.current_anomalies.append(
-                describe(
-                    "partial_returns",
-                    "orders",
-                    order_id,
-                    "Opt-in return request scheduled after delivery",
-                )
-            )
         else:
             del self.state["orders"][str(order_id)]
+
+    def _handle_shipment_delivery_failed(self, order_id: int, at: datetime) -> None:
+        shipment = self._shipment_for(order_id)
+        if shipment["shipment_status"] not in {"in_transit", "out_for_delivery"}:
+            return
+        fulfillment.apply_shipment_transition(
+            shipment, "delivery_failed", _format_timestamp(at)
+        )
+        self._emit("shipments", shipment)
+        self._shipment_event(
+            shipment["shipment_id"], "delivery_failed", at, shipment["carrier"]
+        )
+
+    def _handle_shipment_returned(self, order_id: int, at: datetime) -> None:
+        shipment = self._shipment_for(order_id)
+        if shipment["shipment_status"] not in {"in_transit", "delivery_failed"}:
+            return
+        fulfillment.apply_shipment_transition(
+            shipment, "returned_to_sender", _format_timestamp(at)
+        )
+        self._emit("shipments", shipment)
+        self._shipment_event(
+            shipment["shipment_id"], "returned_to_sender", at, shipment["carrier"]
+        )
+
+    def _handle_shipment_cancelled(self, order_id: int, at: datetime) -> None:
+        context = self.state["orders"][str(order_id)]
+        shipment = self._shipment_for(order_id)
+        if shipment["shipment_status"] not in {"created", "label_created"}:
+            raise ValueError(
+                f"Shipment {shipment['shipment_id']} cannot be cancelled after dispatch"
+            )
+        fulfillment.apply_shipment_transition(
+            shipment, "cancelled", _format_timestamp(at)
+        )
+        self._emit("shipments", shipment)
+        self._shipment_event(shipment["shipment_id"], "cancelled", at, None)
+
+        reservation_rows = self.state["active_reservations"].pop(str(order_id), None)
+        if reservation_rows:
+            reservation_rows = inventory.update_reservations(
+                reservation_rows, "released", _format_timestamp(at)
+            )
+            context["reservations"] = reservation_rows
+            warehouse_id = context["warehouse_id"]
+            for reservation in reservation_rows:
+                key = f"{warehouse_id}:{reservation['product_id']}"
+                self.state["active_reserved"][key] -= reservation["quantity"]
+                if self.state["active_reserved"][key] == 0:
+                    del self.state["active_reserved"][key]
+                self._emit("inventory_reservations", reservation)
+        if context["order"]["order_status"] in {"confirmed", "processing"}:
+            self._transition_order(order_id, "cancelled", at)
 
     def _handle_return_requested(self, order_id: int, at: datetime) -> None:
         context = self.state["orders"][str(order_id)]
@@ -1003,6 +1057,12 @@ class SyntheticDataGenerator:
             self._handle_shipment_out_for_delivery(payload["order_id"], at)
         elif kind == "shipment_delivered":
             self._handle_shipment_delivered(payload["order_id"], at)
+        elif kind == "shipment_delivery_failed":
+            self._handle_shipment_delivery_failed(payload["order_id"], at)
+        elif kind == "shipment_returned":
+            self._handle_shipment_returned(payload["order_id"], at)
+        elif kind == "shipment_cancelled":
+            self._handle_shipment_cancelled(payload["order_id"], at)
         elif kind == "return_requested":
             self._handle_return_requested(payload["order_id"], at)
         elif kind == "return_approved":

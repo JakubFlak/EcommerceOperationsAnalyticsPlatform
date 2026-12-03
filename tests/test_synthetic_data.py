@@ -17,6 +17,10 @@ from ecommerce_ops.synthetic_data.config import (
     GeneratorConfig,
 )
 from ecommerce_ops.synthetic_data.generator import SyntheticDataGenerator, WARSAW
+from ecommerce_ops.synthetic_data.fulfillment import (
+    SHIPMENT_TRANSITIONS,
+    apply_shipment_transition,
+)
 from ecommerce_ops.synthetic_data.inventory import can_reserve, reserve, update_reservations
 from ecommerce_ops.synthetic_data.orders import ORDER_TRANSITIONS, line_gross, order_gross
 from ecommerce_ops.synthetic_data.output import ENTITY_COLUMNS, verify_batch
@@ -207,6 +211,335 @@ def test_reservations_are_all_or_nothing_and_retry_after_stock_arrives(
     )
 
 
+def test_shipment_transition_matrix_and_dispatch_timestamp(tmp_path: Path) -> None:
+    assert SHIPMENT_TRANSITIONS["in_transit"] == {
+        "out_for_delivery",
+        "delivery_failed",
+        "returned_to_sender",
+    }
+
+
+@pytest.mark.parametrize(
+    ("previous", "next_status"),
+    [
+        ("created", "label_created"),
+        ("created", "cancelled"),
+        ("label_created", "in_transit"),
+        ("label_created", "cancelled"),
+        ("in_transit", "out_for_delivery"),
+        ("in_transit", "delivery_failed"),
+        ("in_transit", "returned_to_sender"),
+        ("out_for_delivery", "delivered"),
+        ("out_for_delivery", "delivery_failed"),
+        ("delivery_failed", "out_for_delivery"),
+        ("delivery_failed", "returned_to_sender"),
+    ],
+)
+def test_documented_shipment_transitions(
+    previous: str,
+    next_status: str,
+) -> None:
+    shipment = {
+        "shipment_status": previous,
+        "shipped_at": (
+            "2026-01-02T11:00:00Z"
+            if previous in {
+                "label_created",
+                "in_transit",
+                "out_for_delivery",
+                "delivery_failed",
+            }
+            else None
+        ),
+        "updated_at": None,
+    }
+    apply_shipment_transition(
+        shipment,
+        next_status,
+        "2026-01-02T12:00:00Z",
+    )
+    assert shipment["shipment_status"] == next_status
+    assert shipment["updated_at"] == "2026-01-02T12:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("terminal_status", "next_status"),
+    [
+        ("delivered", "in_transit"),
+        ("delivered", "cancelled"),
+        ("returned_to_sender", "in_transit"),
+        ("returned_to_sender", "delivered"),
+        ("cancelled", "label_created"),
+        ("cancelled", "in_transit"),
+    ],
+)
+def test_terminal_shipment_statuses_reject_transitions(
+    terminal_status: str,
+    next_status: str,
+) -> None:
+    shipment = {
+        "shipment_status": terminal_status,
+        "shipped_at": "2026-01-02T11:00:00Z",
+        "updated_at": None,
+    }
+    with pytest.raises(ValueError, match="Invalid shipment transition"):
+        apply_shipment_transition(
+            shipment,
+            next_status,
+            "2026-01-02T12:00:00Z",
+        )
+
+
+def test_actual_generator_rejects_cancellation_after_dispatch(tmp_path: Path) -> None:
+    generator = SyntheticDataGenerator(
+        small_config(tmp_path / "cancel-after-dispatch")
+    )
+    at = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    shipment = {
+        "shipment_id": 1,
+        "order_id": 1,
+        "warehouse_id": 1,
+        "carrier": "InPost",
+        "shipment_status": "in_transit",
+        "shipped_at": "2026-01-02T11:00:00Z",
+        "delivered_at": None,
+        "created_at": "2026-01-02T09:00:00Z",
+        "updated_at": "2026-01-02T11:00:00Z",
+    }
+    generator.state["orders"]["1"] = {
+        "order": {
+            "order_id": 1,
+            "order_status": "shipped",
+        },
+        "items": [],
+        "warehouse_id": 1,
+        "successful_payment_id": 1,
+        "shipment_id": 1,
+        "shipment": shipment,
+    }
+
+    with pytest.raises(ValueError, match="cannot be cancelled after dispatch"):
+        generator._handle_shipment_cancelled(1, at)
+
+    assert shipment["shipment_status"] == "in_transit"
+
+
+def test_dispatch_is_idempotent_for_reservation_stock_and_movement(tmp_path: Path) -> None:
+    generator = SyntheticDataGenerator(
+        small_config(tmp_path / "dispatch-idempotency")
+    )
+    at = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
+    generator.state["orders"]["1"] = {
+        "order": {
+            "order_id": 1,
+            "order_status": "processing",
+            "updated_at": "2026-01-02T11:00:00Z",
+            "cancelled_at": None,
+            "completed_at": None,
+        },
+        "items": [
+            {"order_item_id": 1, "order_id": 1, "product_id": 1, "quantity": 2}
+        ],
+        "warehouse_id": 1,
+        "successful_payment_id": 1,
+        "shipment_id": 1,
+        "shipment": {
+            "shipment_id": 1,
+            "order_id": 1,
+            "warehouse_id": 1,
+            "carrier": "InPost",
+            "shipment_status": "label_created",
+            "promised_delivery_at": "2026-01-05T12:00:00Z",
+            "shipped_at": None,
+            "delivered_at": None,
+            "created_at": "2026-01-02T09:00:00Z",
+            "updated_at": "2026-01-02T11:00:00Z",
+        },
+        "reservations": [],
+    }
+    reservation = {
+        "reservation_id": 1,
+        "order_id": 1,
+        "warehouse_id": 1,
+        "product_id": 1,
+        "quantity": 2,
+        "reservation_status": "active",
+        "created_at": "2026-01-02T10:00:00Z",
+        "updated_at": None,
+        "released_at": None,
+    }
+    generator.state["active_reservations"]["1"] = [reservation]
+    generator.state["active_reserved"]["1:1"] = 2
+    generator.state["on_hand"]["1:1"] = 10
+
+    generator._handle_shipment_dispatched(1, at)
+
+    assert reservation["reservation_status"] == "fulfilled"
+    assert generator.state["active_reservations"] == {}
+    assert generator.state["active_reserved"] == {}
+    outbound_before = [
+        row
+        for row in generator.current_records["inventory_movements"].values()
+        if row["movement_type"] == "outbound"
+    ]
+    assert len(outbound_before) == 1
+    assert outbound_before[0]["quantity_change"] == -2
+    on_hand_after_first_dispatch = generator.state["on_hand"]["1:1"]
+
+    with pytest.raises(ValueError, match="was dispatched twice"):
+        generator._handle_shipment_dispatched(1, at + timedelta(minutes=1))
+
+    outbound_after = [
+        row
+        for row in generator.current_records["inventory_movements"].values()
+        if row["movement_type"] == "outbound"
+    ]
+    assert len(outbound_after) == 1
+    assert reservation["reservation_status"] == "fulfilled"
+    assert generator.state["on_hand"]["1:1"] == on_hand_after_first_dispatch
+
+
+@pytest.mark.parametrize(
+    ("status", "handler_name"),
+    [
+        ("delivery_failed", "_handle_shipment_delivery_failed"),
+        ("returned_to_sender", "_handle_shipment_returned"),
+    ],
+)
+def test_shipment_exception_handlers_have_no_inventory_or_refund_side_effects(
+    tmp_path: Path,
+    status: str,
+    handler_name: str,
+) -> None:
+    generator = SyntheticDataGenerator(
+        small_config(tmp_path / f"exception-{status}")
+    )
+    at = datetime(2026, 1, 3, 12, tzinfo=timezone.utc)
+    shipment = {
+        "shipment_id": 1,
+        "order_id": 1,
+        "warehouse_id": 1,
+        "carrier": "InPost",
+        "shipment_status": "out_for_delivery" if status == "delivery_failed" else "delivery_failed",
+        "promised_delivery_at": "2026-01-05T12:00:00Z",
+        "shipped_at": "2026-01-02T12:00:00Z",
+        "delivered_at": None,
+        "created_at": "2026-01-02T09:00:00Z",
+        "updated_at": "2026-01-02T12:00:00Z",
+    }
+    generator.state["orders"]["1"] = {
+        "order": {
+            "order_id": 1,
+            "order_status": "shipped",
+        },
+        "items": [],
+        "warehouse_id": 1,
+        "successful_payment_id": 1,
+        "shipment_id": 1,
+        "shipment": shipment,
+    }
+    generator.state["payments"]["1"] = {
+        "payment_id": 1,
+        "order_id": 1,
+        "payment_status": "succeeded",
+    }
+    generator.state["refunds"] = {}
+    generator.current_records = {}
+
+    getattr(generator, handler_name)(1, at)
+
+    assert shipment["shipment_status"] == status
+    events = generator.current_records["shipment_events"].values()
+    event = max(
+        events,
+        key=lambda row: (row["occurred_at"], row["shipment_event_id"]),
+    )
+    assert event["shipment_id"] == shipment["shipment_id"]
+    assert event["event_type"] == status
+    assert "inventory_movements" not in generator.current_records
+    assert generator.state["refunds"] == {}
+    assert generator.state["payments"]["1"]["payment_status"] == "succeeded"
+
+
+def test_generated_shipment_consistency_and_inventory_dispatch(tmp_path: Path) -> None:
+    output_dir = tmp_path / "shipment-consistency"
+    config = small_config(
+        output_dir,
+        order_count=8,
+        order_item_count=16,
+        opening_stock_quantity=100,
+    )
+    SyntheticDataGenerator(config).run(date(2026, 1, 12))
+    data, anomalies = load_dataset(output_dir)
+    validate_dataset(data, anomalies)
+
+    successful_orders = {
+        payment["order_id"]
+        for payment in data["payments"]
+        if payment["payment_status"] == "succeeded"
+    }
+    shipment_by_order: dict[int, list[dict[str, Any]]] = {}
+    for shipment in data["shipments"]:
+        shipment_by_order.setdefault(shipment["order_id"], []).append(shipment)
+
+    assert all(len(rows) == 1 for rows in shipment_by_order.values())
+    assert set(shipment_by_order).issubset(successful_orders)
+    assert all(row["order_status"] in {"processing", "shipped", "delivered"} for row in data["orders"] if row["order_id"] in shipment_by_order)
+
+    order_ids = {row["order_id"] for row in data["orders"]}
+    warehouse_ids = {row["warehouse_id"] for row in data["warehouses"]}
+    for shipment in data["shipments"]:
+        assert shipment["order_id"] in order_ids
+        assert shipment["warehouse_id"] in warehouse_ids
+        assert shipment["promised_delivery_at"] is not None
+        created = datetime.fromisoformat(shipment["created_at"].replace("Z", "+00:00"))
+        promised = datetime.fromisoformat(
+            shipment["promised_delivery_at"].replace("Z", "+00:00")
+        )
+        assert promised >= created
+        if shipment["shipped_at"] is not None:
+            shipped = datetime.fromisoformat(
+                shipment["shipped_at"].replace("Z", "+00:00")
+            )
+            assert shipped >= created
+        if shipment["delivered_at"] is not None:
+            delivered = datetime.fromisoformat(
+                shipment["delivered_at"].replace("Z", "+00:00")
+            )
+            assert delivered >= datetime.fromisoformat(
+                shipment["shipped_at"].replace("Z", "+00:00")
+            )
+
+    events_by_shipment: dict[int, list[dict[str, Any]]] = {}
+    for event in data["shipment_events"]:
+        events_by_shipment.setdefault(event["shipment_id"], []).append(event)
+    for shipment in data["shipments"]:
+        events = events_by_shipment.get(shipment["shipment_id"], [])
+        assert events
+        latest = max(
+            events,
+            key=lambda row: (row["occurred_at"], row["shipment_event_id"]),
+        )
+        assert latest["event_type"] == shipment["shipment_status"]
+        previous = "created"
+        for event in sorted(events, key=lambda row: (row["occurred_at"], row["shipment_event_id"])):
+            status = event["event_type"]
+            assert status in SHIPMENT_TRANSITIONS[previous]
+            previous = status
+
+    outbound_by_order: dict[int, list[dict[str, Any]]] = {}
+    for movement in data["inventory_movements"]:
+        if movement["movement_type"] == "outbound":
+            outbound_by_order.setdefault(movement["reference_id"], []).append(movement)
+    for shipment in data["shipments"]:
+        if shipment["shipped_at"] is not None:
+            assert outbound_by_order.get(shipment["order_id"])
+            assert all(
+                movement["occurred_at"] == shipment["shipped_at"]
+                for movement in outbound_by_order[shipment["order_id"]]
+            )
+
+
 def test_opening_movements_define_initial_physical_stock(tmp_path: Path) -> None:
     config = small_config(
         tmp_path / "opening-stock",
@@ -353,7 +686,6 @@ def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
     )
     assert all(order["order_status"] == "delivered" for order in data["orders"])
     assert any(item["category"] == "failed_payment_attempts" for item in anomaly_records)
-    assert any(item["category"] == "partial_returns" for item in anomaly_records)
     original_quantities = {}
     for item in data["order_items"]:
         original_quantities[item["order_id"]] = (

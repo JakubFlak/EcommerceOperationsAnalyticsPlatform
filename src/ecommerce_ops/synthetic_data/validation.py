@@ -13,21 +13,12 @@ from typing import Any
 from .output import ENTITY_COLUMNS, PRIMARY_KEYS
 from .orders import ORDER_TRANSITIONS, order_gross
 from .returns import RETURN_TRANSITIONS
+from .fulfillment import SHIPMENT_TRANSITIONS
 
 
 ORDER_STATUSES = set(ORDER_TRANSITIONS)
 PAYMENT_STATUSES = {"pending", "succeeded", "failed", "cancelled"}
 REFUND_STATUSES = {"pending", "succeeded", "failed", "cancelled"}
-SHIPMENT_TRANSITIONS = {
-    "created": {"label_created", "cancelled"},
-    "label_created": {"in_transit", "cancelled"},
-    "in_transit": {"out_for_delivery", "delivery_failed", "returned_to_sender"},
-    "out_for_delivery": {"delivered", "delivery_failed"},
-    "delivery_failed": {"out_for_delivery", "returned_to_sender"},
-    "delivered": set(),
-    "returned_to_sender": set(),
-    "cancelled": set(),
-}
 RESERVATION_STATUSES = {"active", "released", "fulfilled", "cancelled"}
 
 FOREIGN_KEYS = {
@@ -334,6 +325,38 @@ def validate_dataset(
             issues.append(
                 f"shipment {shipment['shipment_id']} has invalid status {shipment['shipment_status']}"
             )
+        created_at = _timestamp(shipment["created_at"])
+        promised_at = _timestamp(shipment["promised_delivery_at"])
+        shipped_at = _timestamp(shipment["shipped_at"])
+        delivered_at = _timestamp(shipment["delivered_at"])
+        if promised_at is not None and created_at is not None and promised_at < created_at:
+            issues.append(
+                f"shipment {shipment['shipment_id']} promise precedes creation"
+            )
+        if shipped_at is not None:
+            if created_at is not None and shipped_at < created_at:
+                issues.append(
+                    f"shipment {shipment['shipment_id']} was dispatched before creation"
+                )
+            if shipment["shipment_status"] not in {
+                "in_transit",
+                "out_for_delivery",
+                "delivered",
+                "delivery_failed",
+                "returned_to_sender",
+            }:
+                issues.append(
+                    f"shipment {shipment['shipment_id']} has shipped_at before dispatch"
+                )
+        if delivered_at is not None:
+            if shipped_at is not None and delivered_at < shipped_at:
+                issues.append(
+                    f"shipment {shipment['shipment_id']} was delivered before dispatch"
+                )
+            if shipment["shipment_status"] != "delivered":
+                issues.append(
+                    f"shipment {shipment['shipment_id']} has delivered_at but is not delivered"
+                )
         if shipment["shipped_at"] and not any(
             reservation["order_id"] == shipment["order_id"]
             and reservation["reservation_status"] == "fulfilled"
@@ -379,9 +402,7 @@ def validate_dataset(
         shipment = shipments.get(shipment_id)
         if shipment and events:
             latest_event = max(events, key=lambda row: (row["occurred_at"], row["shipment_event_id"]))
-            if not _can_reach(
-                latest_event["event_type"], shipment["shipment_status"], SHIPMENT_TRANSITIONS
-            ):
+            if latest_event["event_type"] != shipment["shipment_status"]:
                 issues.append(f"shipment {shipment_id} status disagrees with latest event")
         elif shipment and shipment["shipment_status"] != "created":
             issues.append(f"shipment {shipment_id} has a progressed status but no events")
