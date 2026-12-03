@@ -543,6 +543,145 @@ def test_order_items_snapshot_catalog_and_apply_documented_rounding(
     ) == Decimal("0.22")
 
 
+def test_successful_payment_attempt_matches_order_and_timeline(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "successful-payment"
+    config = small_config(
+        output_dir,
+        order_count=1,
+        order_item_count=1,
+        customer_count=1,
+        product_count=2,
+        warehouse_count=1,
+        assortment_share=Decimal("1.0"),
+    )
+
+    SyntheticDataGenerator(config).run(date(2026, 1, 12))
+    data, anomalies = load_dataset(output_dir)
+    validate_dataset(data, anomalies)
+
+    order = data["orders"][0]
+    order_items = [
+        item for item in data["order_items"] if item["order_id"] == order["order_id"]
+    ]
+    expected_gross = order_gross(
+        order_items,
+        order["shipping_fee_net"],
+        order["shipping_vat_rate"],
+    )
+    payments = [
+        payment
+        for payment in data["payments"]
+        if payment["order_id"] == order["order_id"]
+    ]
+
+    assert len(payments) == 1
+    payment = payments[0]
+    assert payment["payment_status"] == "succeeded"
+    assert Decimal(payment["amount_gross"]) == expected_gross
+    assert payment["provider_reference"] is not None
+    assert datetime.fromisoformat(payment["created_at"].replace("Z", "+00:00")) >= (
+        datetime.fromisoformat(order["created_at"].replace("Z", "+00:00"))
+    )
+    assert datetime.fromisoformat(payment["processed_at"].replace("Z", "+00:00")) >= (
+        datetime.fromisoformat(payment["created_at"].replace("Z", "+00:00"))
+    )
+
+
+def test_failed_and_successful_attempts_cover_full_order_amount(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "payment-retry"
+    anomalies = {
+        "enabled": ["failed_payment_attempts"],
+        "rates": {"failed_payment_attempts": "1"},
+    }
+    config = small_config(
+        output_dir,
+        order_count=1,
+        order_item_count=1,
+        customer_count=1,
+        product_count=2,
+        warehouse_count=1,
+        assortment_share=Decimal("1.0"),
+        anomalies=anomalies,
+    )
+
+    SyntheticDataGenerator(config).run(date(2026, 1, 12))
+    data, anomaly_records = load_dataset(output_dir)
+    validate_dataset(data, anomaly_records)
+
+    order = data["orders"][0]
+    order_items = [
+        item for item in data["order_items"] if item["order_id"] == order["order_id"]
+    ]
+    expected_gross = order_gross(
+        order_items,
+        order["shipping_fee_net"],
+        order["shipping_vat_rate"],
+    )
+    attempts = [
+        payment
+        for payment in data["payments"]
+        if payment["order_id"] == order["order_id"]
+    ]
+
+    assert sorted(payment["payment_status"] for payment in attempts) == [
+        "failed",
+        "succeeded",
+    ]
+    assert len({payment["payment_id"] for payment in attempts}) == 2
+    assert all(Decimal(payment["amount_gross"]) == expected_gross for payment in attempts)
+    assert all(
+        datetime.fromisoformat(payment["created_at"].replace("Z", "+00:00"))
+        >= datetime.fromisoformat(order["created_at"].replace("Z", "+00:00"))
+        for payment in attempts
+    )
+    assert all(
+        payment["processed_at"] is not None
+        and datetime.fromisoformat(payment["processed_at"].replace("Z", "+00:00"))
+        >= datetime.fromisoformat(payment["created_at"].replace("Z", "+00:00"))
+        for payment in attempts
+    )
+
+
+def test_payment_output_is_deterministic_across_historical_and_incremental_runs(
+    tmp_path: Path,
+) -> None:
+    resumed_dir = tmp_path / "payment-resumed"
+    uninterrupted_dir = tmp_path / "payment-uninterrupted"
+    anomalies = {
+        "enabled": ["failed_payment_attempts"],
+        "rates": {"failed_payment_attempts": "0.5"},
+    }
+    resumed_config = small_config(resumed_dir, anomalies=anomalies)
+    uninterrupted_config = small_config(uninterrupted_dir, anomalies=anomalies)
+
+    SyntheticDataGenerator(resumed_config).run(date(2026, 1, 3))
+    SyntheticDataGenerator(resumed_config).run(date(2026, 1, 12))
+    SyntheticDataGenerator(uninterrupted_config).run(date(2026, 1, 12))
+
+    resumed_data, _ = load_dataset(resumed_dir)
+    uninterrupted_data, _ = load_dataset(uninterrupted_dir)
+    resumed_payments = sorted(
+        resumed_data["payments"],
+        key=lambda row: row["payment_id"],
+    )
+    uninterrupted_payments = sorted(
+        uninterrupted_data["payments"],
+        key=lambda row: row["payment_id"],
+    )
+
+    assert resumed_payments == uninterrupted_payments
+    assert all(
+        payment["order_id"] in {
+            order["order_id"] for order in resumed_data["orders"]
+        }
+        for payment in resumed_payments
+    )
+
+
 def test_validation_rejects_payment_amount_and_timestamp_inconsistencies(
     tmp_path: Path,
 ) -> None:
