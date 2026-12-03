@@ -17,7 +17,7 @@ from ecommerce_ops.synthetic_data.config import (
     GeneratorConfig,
 )
 from ecommerce_ops.synthetic_data.generator import SyntheticDataGenerator, WARSAW
-from ecommerce_ops.synthetic_data.inventory import can_reserve
+from ecommerce_ops.synthetic_data.inventory import can_reserve, reserve, update_reservations
 from ecommerce_ops.synthetic_data.orders import ORDER_TRANSITIONS, line_gross, order_gross
 from ecommerce_ops.synthetic_data.output import ENTITY_COLUMNS, verify_batch
 from ecommerce_ops.synthetic_data.validation import (
@@ -154,17 +154,26 @@ def test_reservations_are_all_or_nothing_and_retry_after_stock_arrives(
         "shipment_id": None,
         "return_id": None,
     }
+    context = generator.state["orders"][str(order_id)]
     generator.state["on_hand"] = {
         f"1:{product_ids[0]}": 1,
         f"1:{product_ids[1]}": 10,
     }
     at = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
+    context["successful_payment_id"] = None
+    assert not generator._attempt_reservation(order_id, at)
+    assert order["order_status"] == "confirmed"
+    assert generator.state["waiting_orders"] == []
+
+    context["successful_payment_id"] = 1
     assert not can_reserve(items, 1, generator.state["on_hand"], {})
+    on_hand_before = dict(generator.state["on_hand"])
     assert not generator._attempt_reservation(order_id, at)
     assert order["order_status"] == "confirmed"
     assert generator.state["active_reservations"] == {}
     assert generator.state["waiting_orders"] == [order_id]
+    assert generator.state["on_hand"] == on_hand_before
 
     generator._handle_replenishment(at)
     reservations = generator.state["active_reservations"][str(order_id)]
@@ -172,11 +181,101 @@ def test_reservations_are_all_or_nothing_and_retry_after_stock_arrives(
     assert all(row["reservation_status"] == "active" for row in reservations)
     assert order["order_status"] == "processing"
     assert generator.state["waiting_orders"] == []
+    assert generator.state["on_hand"] == {
+        key: on_hand_before.get(key, 0)
+        + sum(
+            row["quantity_change"]
+            for row in generator.current_records["inventory_movements"].values()
+            if key == f"{row['warehouse_id']}:{row['product_id']}"
+        )
+        for key in generator.state["on_hand"]
+    }
+    assert generator.state["active_reserved"] == {
+        f"1:{product_ids[0]}": 2,
+        f"1:{product_ids[1]}": 1,
+    }
+    assert not can_reserve(
+        items,
+        1,
+        generator.state["on_hand"],
+        generator.state["active_reserved"],
+    )
     assert any(
         row["movement_type"] == "inbound"
         and row["reference_type"] == "scheduled_replenishment"
         for row in generator.current_records["inventory_movements"].values()
     )
+
+
+def test_opening_movements_define_initial_physical_stock(tmp_path: Path) -> None:
+    config = small_config(
+        tmp_path / "opening-stock",
+        order_count=0,
+        order_item_count=0,
+        customer_count=0,
+        product_count=4,
+        warehouse_count=2,
+        assortment_share=Decimal("1.0"),
+        opening_stock_quantity=7,
+    )
+    generator = SyntheticDataGenerator(config)
+
+    generator._handle_opening_stock(datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    movements = list(generator.current_records["inventory_movements"].values())
+    expected_pairs = {
+        (warehouse_id, product_id)
+        for warehouse_id, assortment in (
+            (int(key), values)
+            for key, values in generator.state["catalog"]["assortments"].items()
+        )
+        for product_id in assortment
+    }
+    assert {
+        (row["warehouse_id"], row["product_id"]) for row in movements
+    } == expected_pairs
+    assert all(
+        row["movement_type"] == "inbound"
+        and row["reference_type"] == "opening_stock"
+        and row["quantity_change"] == config.opening_stock_quantity
+        for row in movements
+    )
+    assert generator.state["on_hand"] == {
+        f"{warehouse_id}:{product_id}": sum(
+            row["quantity_change"]
+            for row in movements
+            if row["warehouse_id"] == warehouse_id
+            and row["product_id"] == product_id
+        )
+        for warehouse_id, product_id in expected_pairs
+    }
+
+
+@pytest.mark.parametrize("quantity", [0, -1])
+def test_reservations_reject_non_positive_quantities(quantity: int) -> None:
+    items = [{"product_id": 1, "quantity": quantity}]
+
+    with pytest.raises(ValueError, match="quantities must be positive"):
+        can_reserve(items, 1, {"1:1": 10}, {})
+    with pytest.raises(ValueError, match="quantities must be positive"):
+        reserve([1], 1, 1, items, "2026-01-01T00:00:00Z")
+
+
+@pytest.mark.parametrize("status", ["released", "fulfilled", "cancelled"])
+def test_finalized_reservations_leave_active_status(status: str) -> None:
+    rows = reserve(
+        [1],
+        1,
+        1,
+        [{"product_id": 1, "quantity": 2}],
+        "2026-01-01T00:00:00Z",
+    )
+
+    update_reservations(rows, status, "2026-01-02T00:00:00Z")
+
+    assert rows[0]["reservation_status"] == status
+    assert rows[0]["updated_at"] == "2026-01-02T00:00:00Z"
+    assert rows[0]["released_at"] == "2026-01-02T00:00:00Z"
 
 
 def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
@@ -285,16 +384,28 @@ def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
 
     outbound = [row for row in data["inventory_movements"] if row["movement_type"] == "outbound"]
     assert outbound
-    assert len(
-        {
-            (
-                row["reference_id"],
-                row["warehouse_id"],
-                row["product_id"],
-            )
-            for row in outbound
-        }
-    ) == len(outbound)
+    outbound_by_key = {
+        (row["reference_id"], row["warehouse_id"], row["product_id"]): row
+        for row in outbound
+    }
+    assert len(outbound_by_key) == len(outbound)
+    expected_outbound: dict[tuple[int, int, int], int] = {}
+    warehouse_by_order = {
+        row["order_id"]: row["warehouse_id"] for row in data["shipments"]
+    }
+    for item in data["order_items"]:
+        key = (
+            item["order_id"],
+            warehouse_by_order[item["order_id"]],
+            item["product_id"],
+        )
+        expected_outbound[key] = expected_outbound.get(key, 0) + item["quantity"]
+    assert set(outbound_by_key) == set(expected_outbound)
+    for key, quantity in expected_outbound.items():
+        movement = outbound_by_key[key]
+        shipment = next(row for row in data["shipments"] if row["order_id"] == key[0])
+        assert movement["quantity_change"] == -quantity
+        assert movement["occurred_at"] == shipment["shipped_at"]
     return_movements = [
         row
         for row in data["inventory_movements"]
@@ -304,6 +415,7 @@ def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
     assert all(
         return_items[row["reference_id"]]["inspection_status"] == "accepted"
         and return_items[row["reference_id"]]["restockable"]
+        and row["occurred_at"] >= return_items[row["reference_id"]]["updated_at"]
         for row in return_movements
     )
 

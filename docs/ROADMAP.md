@@ -23,7 +23,7 @@
 - [x] Implement customer and product generation
 - [x] Implement order and order item generation
 - [x] Implement payment generation
-- [ ] Implement inventory generation
+- [x] Implement inventory generation
 - [ ] Implement shipment generation
 - [ ] Implement returns and refunds
 - [ ] Add configurable realistic operational anomalies

@@ -43,6 +43,8 @@ def can_reserve(
 ) -> bool:
     required: dict[str, int] = {}
     for item in items:
+        if item["quantity"] <= 0:
+            raise ValueError("Reservation quantities must be positive")
         key = f"{warehouse_id}:{item['product_id']}"
         required[key] = required.get(key, 0) + item["quantity"]
     return all(
@@ -60,6 +62,8 @@ def reserve(
 ) -> list[dict[str, Any]]:
     if len(reservation_ids) != len(items):
         raise ValueError("Reservation IDs must match order line count")
+    if any(item["quantity"] <= 0 for item in items):
+        raise ValueError("Reservation quantities must be positive")
     return [
         {
             "reservation_id": reservation_id,
