@@ -16,10 +16,10 @@
 ## Stage 1 — Synthetic Data Generation
 
 - [ ] Design synthetic data generation approach
-- [ ] Apply the configurable initial baseline: 12-month history, 50,000 orders, 10,000 customers, 1,000 products, 3 warehouses, approximately 100,000 order items, and random seed 42
-- [ ] Require explicit history end date and incremental target date
-- [ ] Define warehouse assortments containing approximately 60% of the product catalog per warehouse
-- [ ] Initialize stock with opening inventory movements
+- [x] Apply the configurable initial baseline: 12-month history, 50,000 orders, 10,000 customers, 1,000 products, 3 warehouses, approximately 100,000 order items, and random seed 42
+- [x] Require explicit history end date and incremental target date
+- [x] Define warehouse assortments containing approximately 60% of the product catalog per warehouse
+- [x] Initialize stock with opening inventory movements
 - [x] Implement customer and product generation
 - [ ] Implement order and order item generation
 - [ ] Implement payment generation
