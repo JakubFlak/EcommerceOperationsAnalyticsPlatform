@@ -56,8 +56,9 @@ def new_return_item(
 
 
 def transition(row: dict[str, Any], status: str, changed_at: str) -> None:
-    if status not in RETURN_TRANSITIONS[row["return_status"]]:
-        raise ValueError(f"Invalid return transition {row['return_status']!r} -> {status!r}")
+    current_status = row["return_status"]
+    if status not in RETURN_TRANSITIONS.get(current_status, set()):
+        raise ValueError(f"Invalid return transition {current_status!r} -> {status!r}")
     row["return_status"] = status
     row["updated_at"] = changed_at
     if status == "received":

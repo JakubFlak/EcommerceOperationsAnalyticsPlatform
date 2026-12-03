@@ -25,7 +25,7 @@
 - [x] Implement payment generation
 - [x] Implement inventory generation
 - [x] Implement shipment generation
-- [ ] Implement returns and refunds
+- [x] Implement returns and refunds
 - [ ] Add configurable realistic operational anomalies
 - [ ] Support historical and incremental generation
 

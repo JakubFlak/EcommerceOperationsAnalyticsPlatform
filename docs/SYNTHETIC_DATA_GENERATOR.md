@@ -193,6 +193,16 @@ has at most one successful payment and one shipment. Returns and refunds remain
 independent processes; refunds reference successful payments and are capped at the payment
 amount.
 
+When `partial_returns` is enabled, return requests select part of an order's items. Receipt
+does not change stock; inspection schedules restocking only for accepted, restockable items.
+Separately, each generated return has a deterministic 50% chance of a linked refund request.
+The 50% selection is per generated return request and is independent of inspection and
+restocking outcomes. A linked refund is one gross amount equal to the sum of the returned
+items' gross line values, calculated from their order-item purchase snapshots. For a partial
+line return, the line discount is prorated by returned quantity; line net and VAT use the
+same rounding as order generation. The refund is not allocated across products in the
+refund record and cannot exceed the successful payment amount.
+
 Anomalies are disabled by default and have no implicit rates. To enable one, list its
 category under `anomalies.enabled` and provide an explicit rate for it under
 `anomalies.rates`. Supported categories are `failed_payment_attempts`,

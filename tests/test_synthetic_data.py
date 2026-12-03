@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import copy
 import json
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -16,7 +17,11 @@ from ecommerce_ops.synthetic_data.config import (
     PRODUCT_SUBCATEGORIES,
     GeneratorConfig,
 )
-from ecommerce_ops.synthetic_data.generator import SyntheticDataGenerator, WARSAW
+from ecommerce_ops.synthetic_data.generator import (
+    SyntheticDataGenerator,
+    WARSAW,
+    _return_items_gross,
+)
 from ecommerce_ops.synthetic_data.fulfillment import (
     SHIPMENT_TRANSITIONS,
     apply_shipment_transition,
@@ -24,6 +29,8 @@ from ecommerce_ops.synthetic_data.fulfillment import (
 from ecommerce_ops.synthetic_data.inventory import can_reserve, reserve, update_reservations
 from ecommerce_ops.synthetic_data.orders import ORDER_TRANSITIONS, line_gross, order_gross
 from ecommerce_ops.synthetic_data.output import ENTITY_COLUMNS, verify_batch
+from ecommerce_ops.synthetic_data.payments import new_refund, process_refund
+from ecommerce_ops.synthetic_data.returns import new_return, new_return_item, transition
 from ecommerce_ops.synthetic_data.validation import (
     DatasetValidationError,
     load_dataset,
@@ -105,6 +112,170 @@ def test_resume_matches_uninterrupted_generation(tmp_path: Path) -> None:
         .date()
         for row in replenishments
     } == {date(2026, 1, 1), date(2026, 1, 8)}
+
+
+def test_return_generation_is_deterministic_and_resumable(tmp_path: Path) -> None:
+    anomalies = {"enabled": ["partial_returns"], "rates": {"partial_returns": "1"}}
+    resumed_dir = tmp_path / "returns-resumed"
+    uninterrupted_dir = tmp_path / "returns-uninterrupted"
+    resumed_config = small_config(
+        resumed_dir,
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 3),
+        customer_count=3,
+        order_count=3,
+        order_item_count=6,
+        incremental_orders_per_day=Decimal("0.5"),
+        incremental_customers_per_day=Decimal("0"),
+        anomalies=anomalies,
+    )
+    uninterrupted_config = small_config(
+        uninterrupted_dir,
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 3),
+        customer_count=3,
+        order_count=3,
+        order_item_count=6,
+        incremental_orders_per_day=Decimal("0.5"),
+        incremental_customers_per_day=Decimal("0"),
+        anomalies=anomalies,
+    )
+
+    SyntheticDataGenerator(resumed_config).run(date(2026, 1, 12))
+    SyntheticDataGenerator(resumed_config).run(date(2026, 2, 5))
+    SyntheticDataGenerator(uninterrupted_config).run(date(2026, 2, 5))
+
+    assert _batch_files(resumed_dir / "batches") == _batch_files(
+        uninterrupted_dir / "batches"
+    )
+    assert (resumed_dir / "state.json").read_bytes() == (
+        uninterrupted_dir / "state.json"
+    ).read_bytes()
+    data, anomalies_emitted = load_dataset(resumed_dir)
+    validate_dataset(data, anomalies_emitted)
+    assert len(data["returns"]) >= 3
+    order_items = {row["order_item_id"]: row for row in data["order_items"]}
+    returns = {row["return_id"]: row for row in data["returns"]}
+    payments = {row["payment_id"]: row for row in data["payments"]}
+    returned_by_order: dict[int, int] = {}
+    purchased_by_order: dict[int, int] = {}
+    for order_item in data["order_items"]:
+        purchased_by_order[order_item["order_id"]] = (
+            purchased_by_order.get(order_item["order_id"], 0) + order_item["quantity"]
+        )
+    for return_item in data["return_items"]:
+        order_item = order_items[return_item["order_item_id"]]
+        assert returns[return_item["return_id"]]["order_id"] == order_item["order_id"]
+        assert 0 < return_item["quantity"] <= order_item["quantity"]
+        returned_by_order[order_item["order_id"]] = (
+            returned_by_order.get(order_item["order_id"], 0) + return_item["quantity"]
+        )
+    assert all(
+        returned_by_order[order_id] < purchased_by_order[order_id]
+        for order_id in returned_by_order
+    )
+    return_items = {row["return_item_id"]: row for row in data["return_items"]}
+    return_movements = [
+        row
+        for row in data["inventory_movements"]
+        if row["reference_type"] == "return"
+    ]
+    movement_counts: dict[int, int] = {}
+    for movement in return_movements:
+        movement_counts[movement["reference_id"]] = (
+            movement_counts.get(movement["reference_id"], 0) + 1
+        )
+    assert all(
+        movement_counts.get(item["return_item_id"], 0)
+        == int(item["restockable"] and item["inspection_status"] == "accepted")
+        for item in return_items.values()
+    )
+    assert data["refunds"]
+    assert all(
+        refund["refund_status"] == "succeeded"
+        and refund["return_id"] in returns
+        and refund["payment_id"] in payments
+        and Decimal(refund["amount_gross"])
+        <= Decimal(payments[refund["payment_id"]]["amount_gross"])
+        for refund in data["refunds"]
+    )
+
+
+def test_generated_refund_for_low_value_return_uses_returned_item_value(
+    tmp_path: Path,
+) -> None:
+    generator = SyntheticDataGenerator(small_config(tmp_path / "low-value-return"))
+    low_value_item = {
+        "order_item_id": 10,
+        "product_id": 1,
+        "quantity": 1,
+        "unit_price_net": "3.00",
+        "vat_rate": "23.00",
+        "discount_amount_net": "0.50",
+    }
+    expensive_item = {
+        "order_item_id": 11,
+        "product_id": 2,
+        "quantity": 1,
+        "unit_price_net": "1000.00",
+        "vat_rate": "23.00",
+        "discount_amount_net": "0.00",
+    }
+    order_items = [low_value_item, expensive_item]
+    selection_rng = generator._rng("return", 1)
+    selection_rng.choice(
+        ["changed_mind", "wrong_product", "damaged", "not_as_described", "other"]
+    )
+    if selection_rng.choice(order_items) is not low_value_item:
+        order_items.reverse()
+
+    payment_amount = order_gross(order_items, "5.00", "23.00")
+    generator.state["orders"]["1"] = {
+        "items": order_items,
+        "gross_total": f"{payment_amount:.2f}",
+        "successful_payment_id": 1,
+        "return_id": None,
+    }
+    generator.state["payments"]["1"] = {
+        "payment_id": 1,
+        "order_id": 1,
+        "payment_status": "succeeded",
+        "amount_gross": f"{payment_amount:.2f}",
+    }
+    at = datetime(2026, 1, 10, tzinfo=timezone.utc)
+
+    generator._handle_return_requested(1, at)
+
+    refund_event = next(event for event in generator.queue if event[2] == "refund_requested")
+    returned_item = generator.state["orders"]["1"]["return_items"][0]
+    assert returned_item["order_item_id"] == low_value_item["order_item_id"]
+    assert Decimal(refund_event[3]["amount_gross"]) == Decimal("3.08")
+    assert Decimal(refund_event[3]["amount_gross"]) < payment_amount
+
+
+def test_return_refund_sums_multiple_item_gross_values_with_discount_and_vat() -> None:
+    order_items = [
+        {
+            "order_item_id": 1,
+            "quantity": 2,
+            "unit_price_net": "3.00",
+            "discount_amount_net": "1.00",
+            "vat_rate": "23.00",
+        },
+        {
+            "order_item_id": 2,
+            "quantity": 1,
+            "unit_price_net": "7.00",
+            "discount_amount_net": "1.00",
+            "vat_rate": "8.00",
+        },
+    ]
+    return_items = [
+        {"order_item_id": 1, "quantity": 1},
+        {"order_item_id": 2, "quantity": 1},
+    ]
+
+    assert _return_items_gross(return_items, order_items) == Decimal("9.56")
 
 
 def test_event_queue_uses_insertion_sequence_for_ties(tmp_path: Path) -> None:
@@ -611,6 +782,196 @@ def test_finalized_reservations_leave_active_status(status: str) -> None:
     assert rows[0]["released_at"] == "2026-01-02T00:00:00Z"
 
 
+@pytest.mark.parametrize(
+    ("current_status", "next_status"),
+    [
+        ("requested", "received"),
+        ("approved", "completed"),
+        ("received", "cancelled"),
+        ("inspected", "received"),
+        ("rejected", "approved"),
+        ("completed", "cancelled"),
+        ("cancelled", "approved"),
+        ("unknown", "requested"),
+    ],
+)
+def test_return_transition_rejects_invalid_and_terminal_transitions(
+    current_status: str, next_status: str
+) -> None:
+    row = new_return(1, 1, "2026-01-01T00:00:00Z", "other")
+    row["return_status"] = current_status
+
+    with pytest.raises(ValueError, match="Invalid return transition"):
+        transition(row, next_status, "2026-01-02T00:00:00Z")
+
+
+def test_return_receipt_inspection_restock_and_refund_are_independent(
+    tmp_path: Path,
+) -> None:
+    generator = SyntheticDataGenerator(small_config(tmp_path / "return-independence"))
+    requested_at = "2026-01-01T00:00:00Z"
+    return_row = new_return(1, 1, requested_at, "other")
+    transition(return_row, "approved", "2026-01-01T01:00:00Z")
+    item = new_return_item(1, 1, 10, 2, "unopened", requested_at)
+    generator.state["orders"]["1"] = {
+        "order": {"order_id": 1, "order_status": "delivered"},
+        "items": [{"order_item_id": 10, "product_id": 20}],
+        "warehouse_id": 1,
+        "successful_payment_id": 1,
+        "return_id": 1,
+        "return": return_row,
+        "return_items": [item],
+    }
+    generator.state["payments"]["1"] = {
+        "payment_id": 1,
+        "order_id": 1,
+        "amount_gross": "100.00",
+        "payment_status": "succeeded",
+    }
+    generator.state["on_hand"]["1:20"] = 7
+    generator.current_records = {}
+    received_at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    inspected_at = received_at + timedelta(days=1)
+
+    generator._handle_return_received(1, received_at)
+    assert generator.state["on_hand"]["1:20"] == 7
+    assert "inventory_movements" not in generator.current_records
+
+    generator._handle_return_inspected(1, inspected_at)
+    assert generator.state["on_hand"]["1:20"] == 7
+    assert "refunds" not in generator.current_records
+    assert item["inspection_status"] == "accepted"
+    assert item["restockable"] is True
+
+    restock_payload = {"order_id": 1, "return_item_id": item["return_item_id"]}
+    generator._handle_return_restock(restock_payload, inspected_at)
+    generator._handle_return_restock(restock_payload, inspected_at)
+    movements = generator.current_records["inventory_movements"].values()
+    return_movements = [
+        row for row in movements if row["reference_type"] == "return"
+    ]
+    assert len(return_movements) == 1
+    assert return_movements[0]["movement_type"] == "inbound"
+    assert return_movements[0]["quantity_change"] == 2
+    assert generator.state["on_hand"]["1:20"] == 9
+    assert generator.state["refunds"] == {}
+
+    generator._handle_refund_requested(
+        {
+            "payment_id": 1,
+            "return_id": 1,
+            "amount_gross": "25.00",
+        },
+        inspected_at + timedelta(days=1),
+    )
+    refund_id = next(iter(generator.state["refunds"]))
+    generator._handle_refund_processed(
+        {"refund_id": int(refund_id), "status": "succeeded"},
+        inspected_at + timedelta(days=1, hours=1),
+    )
+    assert generator.state["on_hand"]["1:20"] == 9
+    assert len(
+        [
+            row
+            for row in generator.current_records["inventory_movements"].values()
+            if row["reference_type"] == "return"
+        ]
+    ) == 1
+
+    nonrestockable_return = new_return(2, 2, requested_at, "other")
+    transition(nonrestockable_return, "approved", "2026-01-01T01:00:00Z")
+    nonrestockable_item = new_return_item(
+        2, 2, 20, 1, "opened", requested_at
+    )
+    generator.state["orders"]["2"] = {
+        "order": {"order_id": 2, "order_status": "delivered"},
+        "items": [{"order_item_id": 20, "product_id": 21}],
+        "warehouse_id": 1,
+        "successful_payment_id": 1,
+        "return_id": 2,
+        "return": nonrestockable_return,
+        "return_items": [nonrestockable_item],
+    }
+    generator.state["payments"]["2"] = {
+        "payment_id": 2,
+        "order_id": 2,
+        "amount_gross": "100.00",
+        "payment_status": "succeeded",
+    }
+    generator.state["on_hand"]["1:21"] = 5
+    generator._handle_return_received(2, received_at)
+    generator._handle_return_inspected(2, inspected_at)
+    assert nonrestockable_item["inspection_status"] == "accepted"
+    assert nonrestockable_item["restockable"] is False
+    assert generator.state["on_hand"]["1:21"] == 5
+
+    generator._handle_refund_requested(
+        {
+            "payment_id": 2,
+            "return_id": 2,
+            "amount_gross": "25.00",
+        },
+        inspected_at + timedelta(days=1),
+    )
+    second_refund_id = max(int(refund_id) for refund_id in generator.state["refunds"])
+    generator._handle_refund_processed(
+        {"refund_id": second_refund_id, "status": "succeeded"},
+        inspected_at + timedelta(days=1, hours=1),
+    )
+    assert generator.state["on_hand"]["1:21"] == 5
+    assert not any(
+        row["reference_id"] == nonrestockable_item["return_item_id"]
+        for row in generator.current_records["inventory_movements"].values()
+    )
+
+
+def test_refunds_count_only_successful_amounts_and_allow_null_return_links() -> None:
+    failed = new_refund(1, 1, None, "100.00", "2026-01-02T00:00:00Z")
+    refunds = [failed]
+    process_refund(
+        failed,
+        "failed",
+        "2026-01-02T01:00:00Z",
+        "100.00",
+        refunds,
+    )
+    first_partial = new_refund(2, 1, None, "60.00", "2026-01-03T00:00:00Z")
+    refunds.append(first_partial)
+    process_refund(
+        first_partial,
+        "succeeded",
+        "2026-01-03T01:00:00Z",
+        "100.00",
+        refunds,
+    )
+    second_partial = new_refund(3, 1, None, "40.00", "2026-01-04T00:00:00Z")
+    refunds.append(second_partial)
+    process_refund(
+        second_partial,
+        "succeeded",
+        "2026-01-04T01:00:00Z",
+        "100.00",
+        refunds,
+    )
+    excess = new_refund(4, 1, None, "0.01", "2026-01-05T00:00:00Z")
+    refunds.append(excess)
+
+    with pytest.raises(ValueError, match="Successful refunds exceed"):
+        process_refund(
+            excess,
+            "succeeded",
+            "2026-01-05T01:00:00Z",
+            "100.00",
+            refunds,
+        )
+
+    assert failed["refund_status"] == "failed"
+    assert first_partial["refund_status"] == "succeeded"
+    assert second_partial["refund_status"] == "succeeded"
+    assert excess["refund_status"] == "pending"
+    assert all(refund["return_id"] is None for refund in refunds)
+
+
 def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
     tmp_path: Path,
 ) -> None:
@@ -777,6 +1138,148 @@ def test_validation_rejects_broken_relationships(tmp_path: Path) -> None:
 
     with pytest.raises(DatasetValidationError, match="has no products parent"):
         validate_dataset(data, anomalies)
+
+
+def test_return_validation_catches_cross_order_quantities_and_restock_errors(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "return-validation"
+    config = small_config(
+        output_dir,
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 1),
+        customer_count=2,
+        order_count=2,
+        order_item_count=4,
+        incremental_orders_per_day=Decimal("0"),
+        incremental_customers_per_day=Decimal("0"),
+        anomalies={"enabled": ["partial_returns"], "rates": {"partial_returns": "1"}},
+    )
+    SyntheticDataGenerator(config).run(date(2026, 2, 1))
+    data, anomalies = load_dataset(output_dir)
+    validate_dataset(data, anomalies)
+    assert data["returns"] and data["return_items"]
+
+    cross_order = copy.deepcopy(data)
+    return_item = cross_order["return_items"][0]
+    return_order = next(
+        row["order_id"]
+        for row in cross_order["returns"]
+        if row["return_id"] == return_item["return_id"]
+    )
+    return_item["order_item_id"] = next(
+        row["order_item_id"]
+        for row in cross_order["order_items"]
+        if row["order_id"] != return_order
+    )
+    with pytest.raises(DatasetValidationError, match="another order's item"):
+        validate_dataset(cross_order, anomalies)
+
+    invalid_return_refund = copy.deepcopy(data)
+    successful_payment = next(
+        row
+        for row in invalid_return_refund["payments"]
+        if row["payment_status"] == "succeeded"
+    )
+    invalid_return_refund["refunds"].append(
+        {
+            "refund_id": max(
+                (row["refund_id"] for row in invalid_return_refund["refunds"]),
+                default=0,
+            )
+            + 1,
+            "payment_id": successful_payment["payment_id"],
+            "return_id": 999_999,
+            "amount_gross": "0.01",
+            "refund_status": "pending",
+            "reason": "customer_return",
+            "requested_at": "2026-03-01T00:00:00Z",
+            "processed_at": None,
+            "updated_at": None,
+        }
+    )
+    with pytest.raises(DatasetValidationError, match="has no returns parent"):
+        validate_dataset(invalid_return_refund, anomalies)
+
+    invalid_return_time = copy.deepcopy(data)
+    invalid_return_time["returns"][0]["requested_at"] = "2026-03-01T00:00:00Z"
+    with pytest.raises(DatasetValidationError, match="received before request"):
+        validate_dataset(invalid_return_time, anomalies)
+
+    excessive = copy.deepcopy(data)
+    base_item = excessive["return_items"][0]
+    source_item = next(
+        row for row in excessive["order_items"]
+        if row["order_item_id"] == base_item["order_item_id"]
+    )
+    original_return = next(
+        row for row in excessive["returns"]
+        if row["return_id"] == base_item["return_id"]
+    )
+    new_return_id = max(row["return_id"] for row in excessive["returns"]) + 1
+    new_return_item_id = max(row["return_item_id"] for row in excessive["return_items"]) + 1
+    excessive["returns"].append(
+        {
+            **original_return,
+            "return_id": new_return_id,
+            "return_status": "requested",
+            "received_at": None,
+            "completed_at": None,
+            "updated_at": None,
+        }
+    )
+    excessive["return_items"].append(
+        {
+            **base_item,
+            "return_item_id": new_return_item_id,
+            "return_id": new_return_id,
+            "quantity": source_item["quantity"],
+            "inspection_status": "pending",
+            "restockable": False,
+            "updated_at": None,
+        }
+    )
+    with pytest.raises(DatasetValidationError, match="returned quantity exceeds"):
+        validate_dataset(excessive, anomalies)
+
+    invalid_restock = copy.deepcopy(data)
+    eligible_item = invalid_restock["return_items"][0]
+    eligible_item["inspection_status"] = "accepted"
+    eligible_item["restockable"] = True
+    order_item = next(
+        row
+        for row in invalid_restock["order_items"]
+        if row["order_item_id"] == eligible_item["order_item_id"]
+    )
+    return_row = next(
+        row
+        for row in invalid_restock["returns"]
+        if row["return_id"] == eligible_item["return_id"]
+    )
+    eligible_item["updated_at"] = return_row["updated_at"]
+    warehouse_id = next(
+        row["warehouse_id"]
+        for row in invalid_restock["shipments"]
+        if row["order_id"] == return_row["order_id"]
+    )
+    invalid_restock["inventory_movements"].append(
+        {
+            "movement_id": max(
+                row["movement_id"] for row in invalid_restock["inventory_movements"]
+            )
+            + 1,
+            "warehouse_id": warehouse_id,
+            "product_id": order_item["product_id"],
+            "movement_type": "inbound",
+            "quantity_change": eligible_item["quantity"] + 1,
+            "reference_type": "return",
+            "reference_id": eligible_item["return_item_id"],
+            "occurred_at": eligible_item["updated_at"],
+            "created_at": eligible_item["updated_at"],
+        }
+    )
+    with pytest.raises(DatasetValidationError, match="invalid inventory movement"):
+        validate_dataset(invalid_restock, anomalies)
 
 
 def test_repeated_target_verifies_and_skips_completed_batch(tmp_path: Path) -> None:
@@ -1213,6 +1716,8 @@ def test_validation_rejects_refund_timestamps_before_payment_and_request(
         validate_dataset(data, anomalies)
 
     assert any("successful refunds exceed payment" in issue for issue in error.value.issues)
+    refund["amount_gross"] = "0.01"
+    validate_dataset(data, anomalies)
 
 
 def _generated_catalog(

@@ -76,6 +76,38 @@ def _money_text(value: Decimal) -> str:
     return f"{value.quantize(Decimal('0.01')):.2f}"
 
 
+def _return_items_gross(
+    return_items: list[dict[str, Any]], order_items: list[dict[str, Any]]
+) -> Decimal:
+    source_items = {item["order_item_id"]: item for item in order_items}
+    amount = Decimal("0.00")
+    for return_item in return_items:
+        source_item = source_items.get(return_item["order_item_id"])
+        if source_item is None:
+            raise ValueError(
+                f"Return item references unknown order item {return_item['order_item_id']}"
+            )
+        quantity = return_item["quantity"]
+        source_quantity = source_item["quantity"]
+        if quantity <= 0 or source_quantity <= 0 or quantity > source_quantity:
+            raise ValueError(
+                f"Invalid returned quantity {quantity} for order item "
+                f"{return_item['order_item_id']}"
+            )
+        prorated_discount = (
+            Decimal(source_item["discount_amount_net"])
+            * Decimal(quantity)
+            / Decimal(source_quantity)
+        )
+        returned_line = {
+            **source_item,
+            "quantity": quantity,
+            "discount_amount_net": prorated_discount,
+        }
+        amount += orders.line_gross(returned_line)
+    return orders.money(amount)
+
+
 class SyntheticDataGenerator:
     """Generate source entities in UTC event order and commit resumable Warsaw-day batches."""
 
@@ -119,6 +151,9 @@ class SyntheticDataGenerator:
             "orders_scheduled": 0,
             "orders": {},
             "payments": {},
+            "refunds": {},
+            "returns": {},
+            "restocked_return_item_ids": [],
             "active_reservations": {},
             "active_reserved": {},
             "waiting_orders": [],
@@ -593,7 +628,6 @@ class SyntheticDataGenerator:
                 raise ValueError(f"Order {order_id} already has a successful payment")
             context["successful_payment_id"] = payment_id
             self._schedule(at + timedelta(minutes=1), "reserve_order", {"order_id": order_id})
-            del self.state["payments"][str(payment_id)]
             return
 
         self.current_anomalies.append(
@@ -908,6 +942,7 @@ class SyntheticDataGenerator:
         row = returns.new_return(return_id, order_id, _format_timestamp(at), reason)
         context["return_id"] = return_id
         context["return"] = row
+        self.state.setdefault("returns", {})[str(return_id)] = row
         candidate_items = context["items"]
         selected_item = rng.choice(candidate_items)
         total_quantity = sum(item["quantity"] for item in candidate_items)
@@ -932,6 +967,30 @@ class SyntheticDataGenerator:
         context["return_items"] = return_item_rows
         self._emit("returns", row)
         self._schedule(at + timedelta(days=1), "return_approved", {"order_id": order_id})
+        payment_id = context["successful_payment_id"]
+        if payment_id is not None:
+            refund_rng = self._rng("return-refund", order_id)
+            if refund_rng.random() < 0.5:
+                payment = self.state["payments"].get(str(payment_id))
+                if payment is None or payment["payment_status"] != "succeeded":
+                    raise ValueError(f"Refund has no successful payment {payment_id}")
+                refund_amount = _return_items_gross(return_item_rows, candidate_items)
+                payment_amount = Decimal(payment["amount_gross"])
+                if refund_amount <= 0 or refund_amount > payment_amount:
+                    raise ValueError(
+                        f"Return refund amount {refund_amount} is outside the refundable "
+                        f"amount for payment {payment_id}"
+                    )
+                self._schedule(
+                    at + timedelta(days=4),
+                    "refund_requested",
+                    {
+                        "order_id": order_id,
+                        "return_id": return_id,
+                        "payment_id": payment_id,
+                        "amount_gross": _money_text(refund_amount),
+                    },
+                )
 
     def _handle_return_approved(self, order_id: int, at: datetime) -> None:
         self._transition_return(order_id, "approved", at)
@@ -940,6 +999,7 @@ class SyntheticDataGenerator:
     def _transition_return(self, order_id: int, status: str, at: datetime) -> None:
         row = self.state["orders"][str(order_id)]["return"]
         returns.transition(row, status, _format_timestamp(at))
+        self.state.setdefault("returns", {})[str(row["return_id"])] = row
         self._emit("returns", row)
 
     def _handle_return_received(self, order_id: int, at: datetime) -> None:
@@ -948,63 +1008,86 @@ class SyntheticDataGenerator:
 
     def _handle_return_inspected(self, order_id: int, at: datetime) -> None:
         context = self.state["orders"][str(order_id)]
-        return_id = context["return_id"]
         self._transition_return(order_id, "inspected", at)
-        refund_amount = Decimal("0.00")
-        source_items = {item["order_item_id"]: item for item in context["items"]}
         for item in context["return_items"]:
             accepted = item["item_condition"] != "damaged"
             item["inspection_status"] = "accepted" if accepted else "rejected"
             item["restockable"] = item["item_condition"] == "unopened"
             item["updated_at"] = _format_timestamp(at)
             self._emit("return_items", item)
-            if accepted:
-                source_item = source_items[item["order_item_id"]]
-                unit = Decimal(source_item["unit_price_net"])
-                prorated_discount = (
-                    Decimal(source_item["discount_amount_net"])
-                    * item["quantity"]
-                    / source_item["quantity"]
-                )
-                net = orders.money(unit * item["quantity"] - prorated_discount)
-                vat = orders.money(net * Decimal(source_item["vat_rate"]) / Decimal(100))
-                refund_amount += net + vat
             if accepted and item["restockable"]:
-                source_item = source_items[item["order_item_id"]]
-                self._record_movement(
-                    warehouse_id=context["warehouse_id"],
-                    product_id=source_item["product_id"],
-                    movement_type="inbound",
-                    quantity_change=item["quantity"],
-                    reference_type="return",
-                    reference_id=item["return_item_id"],
-                    occurred_at=at,
-                    key=f"return-restock:{item['return_item_id']}",
+                self._schedule(
+                    at,
+                    "return_restock",
+                    {
+                        "order_id": order_id,
+                        "return_item_id": item["return_item_id"],
+                    },
                 )
-        payment_id = context["successful_payment_id"]
-        if payment_id is not None and refund_amount > 0:
-            self._schedule(
-                at + timedelta(minutes=2),
-                "refund_requested",
-                {
-                    "order_id": order_id,
-                    "return_id": return_id,
-                    "payment_id": payment_id,
-                    "amount_gross": _money_text(refund_amount),
-                },
-            )
         self._schedule(at + timedelta(minutes=1), "return_completed", {"order_id": order_id})
+
+    def _handle_return_restock(self, payload: dict[str, Any], at: datetime) -> None:
+        return_item_id = payload["return_item_id"]
+        restocked_ids = self.state.setdefault("restocked_return_item_ids", [])
+        if return_item_id in restocked_ids:
+            return
+        context = self.state["orders"][str(payload["order_id"])]
+        return_item = next(
+            item
+            for item in context["return_items"]
+            if item["return_item_id"] == return_item_id
+        )
+        if (
+            return_item["inspection_status"] != "accepted"
+            or not return_item["restockable"]
+        ):
+            raise ValueError(f"Return item {return_item_id} is not eligible for restocking")
+        source_item = next(
+            item
+            for item in context["items"]
+            if item["order_item_id"] == return_item["order_item_id"]
+        )
+        self._record_movement(
+            warehouse_id=context["warehouse_id"],
+            product_id=source_item["product_id"],
+            movement_type="inbound",
+            quantity_change=return_item["quantity"],
+            reference_type="return",
+            reference_id=return_item_id,
+            occurred_at=at,
+            key=f"return-restock:{return_item_id}",
+        )
+        restocked_ids.append(return_item_id)
 
     def _handle_return_completed(self, order_id: int, at: datetime) -> None:
         self._transition_return(order_id, "completed", at)
         del self.state["orders"][str(order_id)]
 
     def _handle_refund_requested(self, payload: dict[str, Any], at: datetime) -> None:
+        payment = self.state["payments"].get(str(payload["payment_id"]))
+        if payment is None or payment["payment_status"] != "succeeded":
+            raise ValueError(f"Refund has no successful payment {payload['payment_id']}")
+        return_id = payload["return_id"]
+        if return_id is not None:
+            return_row = self.state.get("returns", {}).get(str(return_id))
+            if return_row is None:
+                return_row = next(
+                    (
+                        context.get("return")
+                        for context in self.state["orders"].values()
+                        if context.get("return_id") == return_id
+                    ),
+                    None,
+                )
+            if return_row is None or return_row["order_id"] != payment["order_id"]:
+                raise ValueError(
+                    f"Refund references an unknown or mismatched return {return_id}"
+                )
         refund_id = self._allocate("refunds")
         row = payments.new_refund(
             refund_id,
             payload["payment_id"],
-            payload["return_id"],
+            return_id,
             payload["amount_gross"],
             _format_timestamp(at),
         )
@@ -1018,13 +1101,17 @@ class SyntheticDataGenerator:
 
     def _handle_refund_processed(self, payload: dict[str, Any], at: datetime) -> None:
         row = self.state["refunds"][str(payload["refund_id"])]
-        if row["refund_status"] != "pending":
-            raise ValueError(f"Refund {row['refund_id']} was processed more than once")
-        row["refund_status"] = payload["status"]
-        row["processed_at"] = _format_timestamp(at)
-        row["updated_at"] = _format_timestamp(at)
+        payment = self.state["payments"].get(str(row["payment_id"]))
+        if payment is None or payment["payment_status"] != "succeeded":
+            raise ValueError(f"Refund {row['refund_id']} has no successful payment")
+        payments.process_refund(
+            row,
+            payload["status"],
+            _format_timestamp(at),
+            payment["amount_gross"],
+            list(self.state["refunds"].values()),
+        )
         self._emit("refunds", row)
-        del self.state["refunds"][str(payload["refund_id"])]
 
     def _process_event(
         self, kind: str, payload: dict[str, Any], at: datetime
@@ -1071,6 +1158,8 @@ class SyntheticDataGenerator:
             self._handle_return_received(payload["order_id"], at)
         elif kind == "return_inspected":
             self._handle_return_inspected(payload["order_id"], at)
+        elif kind == "return_restock":
+            self._handle_return_restock(payload, at)
         elif kind == "return_completed":
             self._handle_return_completed(payload["order_id"], at)
         elif kind == "refund_requested":

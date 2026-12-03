@@ -409,6 +409,7 @@ def validate_dataset(
 
     returns = {row["return_id"]: row for row in current["returns"]}
     returned_by_item: dict[int, int] = defaultdict(int)
+    return_items_by_return: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for return_row in current["returns"]:
         if return_row["return_status"] not in RETURN_TRANSITIONS:
             issues.append(
@@ -417,13 +418,31 @@ def validate_dataset(
         received = _timestamp(return_row["received_at"])
         completed = _timestamp(return_row["completed_at"])
         requested = _timestamp(return_row["requested_at"])
+        created = _timestamp(return_row["created_at"])
+        updated = _timestamp(return_row["updated_at"])
+        if requested and created and created < requested:
+            issues.append(f"return {return_row['return_id']} was created before request")
         if received and requested and received < requested:
             issues.append(f"return {return_row['return_id']} was received before request")
         if completed and received and completed < received:
             issues.append(f"return {return_row['return_id']} completed before receipt")
+        status = return_row["return_status"]
+        if status in {"received", "inspected", "completed"} and received is None:
+            issues.append(f"return {return_row['return_id']} lacks received_at")
+        if status == "completed" and completed is None:
+            issues.append(f"completed return {return_row['return_id']} lacks completed_at")
+        if status != "completed" and completed is not None:
+            issues.append(f"non-completed return {return_row['return_id']} has completed_at")
+        if updated and created and updated < created:
+            issues.append(f"return {return_row['return_id']} was updated before creation")
+        if updated and received and updated < received:
+            issues.append(f"return {return_row['return_id']} was updated before receipt")
+        if updated and completed and updated < completed:
+            issues.append(f"return {return_row['return_id']} was updated before completion")
     for item in current["return_items"]:
         source_item = item_by_id.get(item["order_item_id"])
         return_row = returns.get(item["return_id"])
+        return_items_by_return[item["return_id"]].append(item)
         if source_item and return_row and source_item["order_id"] != return_row["order_id"]:
             issues.append(f"return item {item['return_item_id']} references another order's item")
         returned_by_item[item["order_item_id"]] += item["quantity"]
@@ -436,6 +455,34 @@ def validate_dataset(
             )
         if item["restockable"] and item["inspection_status"] != "accepted":
             issues.append(f"return item {item['return_item_id']} is restockable without acceptance")
+        created = _timestamp(item["created_at"])
+        updated = _timestamp(item["updated_at"])
+        return_requested = _timestamp(return_row["requested_at"]) if return_row else None
+        return_received = _timestamp(return_row["received_at"]) if return_row else None
+        if created and return_requested and created < return_requested:
+            issues.append(f"return item {item['return_item_id']} was created before request")
+        if updated and created and updated < created:
+            issues.append(f"return item {item['return_item_id']} was updated before creation")
+        if item["inspection_status"] != "pending":
+            if return_row and return_row["return_status"] not in {"inspected", "completed"}:
+                issues.append(
+                    f"return item {item['return_item_id']} was inspected before the return"
+                )
+            if updated and return_received and updated < return_received:
+                issues.append(
+                    f"return item {item['return_item_id']} was inspected before receipt"
+                )
+    for return_id, return_row in returns.items():
+        return_items = return_items_by_return.get(return_id, [])
+        if not return_items:
+            issues.append(f"return {return_id} has no return items")
+        if return_row["return_status"] in {"inspected", "completed"} and any(
+            item["inspection_status"] == "pending" for item in return_items
+        ):
+            issues.append(f"return {return_id} was not fully inspected")
+        order_item_ids = [item["order_item_id"] for item in return_items]
+        if len(order_item_ids) != len(set(order_item_ids)):
+            issues.append(f"return {return_id} contains duplicate order items")
     for order_item_id, quantity in returned_by_item.items():
         if order_item_id in item_by_id and quantity > item_by_id[order_item_id]["quantity"]:
             issues.append(f"returned quantity exceeds purchased quantity for item {order_item_id}")
@@ -456,6 +503,24 @@ def validate_dataset(
             if payment_processed_at is not None and requested_at < payment_processed_at:
                 issues.append(
                     f"refund {refund['refund_id']} was requested before its payment succeeded"
+                )
+        return_id = refund["return_id"]
+        if return_id is not None:
+            return_row = returns.get(return_id)
+            if payment is not None and return_row and payment["order_id"] != return_row["order_id"]:
+                issues.append(
+                    f"refund {refund['refund_id']} references a return for another order"
+                )
+            return_requested_at = (
+                _timestamp(return_row["requested_at"]) if return_row else None
+            )
+            if (
+                requested_at is not None
+                and return_requested_at is not None
+                and requested_at < return_requested_at
+            ):
+                issues.append(
+                    f"refund {refund['refund_id']} was requested before its return"
                 )
         if status == "succeeded":
             refund_totals[refund["payment_id"]] += Decimal(refund["amount_gross"])
@@ -497,6 +562,7 @@ def validate_dataset(
     }
     stock: dict[tuple[int, int], int] = defaultdict(int)
     movement_refs: set[tuple[str, int, int, int, int]] = set()
+    movements_by_return_item: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for movement_row in tables["inventory_movements"]:
         quantity = movement_row["quantity_change"]
         movement_type = movement_row["movement_type"]
@@ -516,6 +582,8 @@ def validate_dataset(
             issues.append(f"movement {movement_row['movement_id']} references an unknown order")
         if reference_type == "return" and reference_id not in ids_by_entity["return_items"]:
             issues.append(f"movement {movement_row['movement_id']} references an unknown return item")
+        if reference_type == "return" and reference_id is not None:
+            movements_by_return_item[reference_id].append(movement_row)
         stock[(movement_row["warehouse_id"], movement_row["product_id"])] += quantity
         if movement_row["reference_type"] and movement_row["reference_id"] is not None:
             reference = (
@@ -598,18 +666,38 @@ def validate_dataset(
             )
 
     for item in current["return_items"]:
-        if item["restockable"] and item["inspection_status"] == "accepted":
-            has_restock = any(
-                movement_row["movement_type"] == "inbound"
-                and movement_row["reference_type"] == "return"
-                and movement_row["reference_id"] == item["return_item_id"]
-                and movement_row["product_id"]
-                == item_by_id.get(item["order_item_id"], {}).get("product_id")
-                and _timestamp(movement_row["occurred_at"])
-                >= _timestamp(item["updated_at"])
-                for movement_row in tables["inventory_movements"]
+        movements = movements_by_return_item.get(item["return_item_id"], [])
+        eligible = item["restockable"] and item["inspection_status"] == "accepted"
+        source_item = item_by_id.get(item["order_item_id"])
+        if eligible:
+            if len(movements) != 1:
+                issues.append(
+                    f"accepted restockable return item {item['return_item_id']} must have "
+                    "exactly one inventory movement"
+                )
+            elif (
+                movements[0]["movement_type"] != "inbound"
+                or movements[0]["quantity_change"] != item["quantity"]
+                or source_item is None
+                or movements[0]["product_id"] != source_item["product_id"]
+            ):
+                issues.append(
+                    f"accepted restockable return item {item['return_item_id']} has an "
+                    "invalid inventory movement"
+                )
+            elif (
+                _timestamp(movements[0]["occurred_at"]) is None
+                or _timestamp(item["updated_at"]) is None
+                or _timestamp(movements[0]["occurred_at"])
+                < _timestamp(item["updated_at"])
+            ):
+                issues.append(
+                    f"accepted restockable return item {item['return_item_id']} was "
+                    "restocked before inspection"
+                )
+        elif movements:
+            issues.append(
+                f"non-restockable return item {item['return_item_id']} has an inventory movement"
             )
-            if not has_restock:
-                issues.append(f"accepted restockable return item {item['return_item_id']} was not restocked")
     if issues:
         raise DatasetValidationError(issues)

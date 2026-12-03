@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
+
+
+REFUND_STATUSES = {"pending", "succeeded", "failed", "cancelled"}
 
 
 def new_payment(
@@ -32,6 +36,8 @@ def new_refund(
     amount_gross: str,
     requested_at: str,
 ) -> dict[str, Any]:
+    if Decimal(amount_gross) <= 0:
+        raise ValueError("Refund amount must be positive")
     return {
         "refund_id": refund_id,
         "payment_id": payment_id,
@@ -43,3 +49,34 @@ def new_refund(
         "processed_at": None,
         "updated_at": None,
     }
+
+
+def process_refund(
+    row: dict[str, Any],
+    status: str,
+    changed_at: str,
+    payment_amount: str,
+    refunds: list[dict[str, Any]],
+) -> None:
+    if row["refund_status"] != "pending":
+        raise ValueError(f"Refund {row['refund_id']} was processed more than once")
+    if status not in REFUND_STATUSES.difference({"pending"}):
+        raise ValueError(f"Unsupported final refund status: {status}")
+    if status == "succeeded":
+        already_refunded = sum(
+            (
+                Decimal(refund["amount_gross"])
+                for refund in refunds
+                if refund["payment_id"] == row["payment_id"]
+                and refund["refund_status"] == "succeeded"
+            ),
+            Decimal("0.00"),
+        )
+        if already_refunded + Decimal(row["amount_gross"]) > Decimal(payment_amount):
+            raise ValueError(
+                f"Successful refunds exceed the refundable amount for payment "
+                f"{row['payment_id']}"
+            )
+    row["refund_status"] = status
+    row["processed_at"] = changed_at
+    row["updated_at"] = changed_at
