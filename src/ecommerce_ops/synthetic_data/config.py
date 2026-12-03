@@ -10,6 +10,30 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 ALLOWED_VAT_RATES = {Decimal("23.00"), Decimal("8.00"), Decimal("5.00"), Decimal("0.00")}
+PRODUCT_CATEGORIES = {
+    "Ovens & Equipment": (
+        "Home Ovens",
+        "Professional Ovens",
+        "Dough Mixers",
+        "Kitchen Equipment",
+    ),
+    "Flour & Dough": ("Flour", "Yeast", "Semolina", "Dough Ingredients"),
+    "Cheese & Dairy": ("Mozzarella", "Fior di Latte", "Other Cheese"),
+    "Sauces & Toppings": (
+        "Tomatoes",
+        "Salami & Meat",
+        "Olives",
+        "Oils & Sauces",
+        "Spices",
+    ),
+    "Pizza Accessories": ("Pizza Peels", "Cutters & Scrapers", "Baking Stones & Trays"),
+    "Pizzeria Supplies": ("Dough Boxes", "Food Containers", "Packaging"),
+}
+PRODUCT_SUBCATEGORIES = frozenset(
+    subcategory
+    for subcategories in PRODUCT_CATEGORIES.values()
+    for subcategory in subcategories
+)
 ANOMALY_NAMES = {
     "failed_payment_attempts",
     "delayed_shipments",
@@ -42,7 +66,7 @@ class AnomalyConfig(BaseModel):
 
 
 class GeneratorConfig(BaseModel):
-    """Public generation settings; product VAT categories are intentionally caller-defined."""
+    """Public generation settings, including explicit synthetic product VAT assumptions."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -56,8 +80,7 @@ class GeneratorConfig(BaseModel):
     incremental_orders_per_day: Decimal | None = Field(default=None, ge=0)
     incremental_customers_per_day: Decimal | None = Field(default=None, ge=0)
     seed: int = 42
-    product_categories: list[str] = Field(default_factory=list)
-    category_to_vat_rate: dict[str, Decimal] = Field(default_factory=dict)
+    product_subcategory_to_vat_rate: dict[str, Decimal] = Field(default_factory=dict)
     shipping_vat_rate: Decimal = Decimal("23.00")
     guest_order_rate: Decimal = Field(default=Decimal("0.05"), ge=0, le=1)
     assortment_share: Decimal = Field(default=Decimal("0.60"), gt=0, le=1)
@@ -78,16 +101,19 @@ class GeneratorConfig(BaseModel):
             raise ValueError("order_item_count must be zero when order_count is zero")
         if self.order_count == 0 and self.incremental_orders_per_day not in {None, Decimal(0)}:
             raise ValueError("incremental_orders_per_day requires a non-zero historical order_count")
-        categories = self.product_categories
-        if len(set(categories)) != len(categories) or any(not item.strip() for item in categories):
-            raise ValueError("product_categories must contain unique, non-empty names")
-        if set(self.category_to_vat_rate) != set(categories):
-            if categories or self.category_to_vat_rate:
-                raise ValueError("Every configured product category needs exactly one VAT rate")
-        for category, rate in self.category_to_vat_rate.items():
+        unknown_subcategories = set(self.product_subcategory_to_vat_rate).difference(
+            PRODUCT_SUBCATEGORIES
+        )
+        if unknown_subcategories:
+            raise ValueError(
+                "Unknown product subcategories: "
+                f"{', '.join(sorted(unknown_subcategories))}"
+            )
+        for subcategory, rate in self.product_subcategory_to_vat_rate.items():
             if rate not in ALLOWED_VAT_RATES:
                 raise ValueError(
-                    f"VAT rate for {category!r} must be one of 23.00, 8.00, 5.00, or 0.00"
+                    f"VAT rate for {subcategory!r} must be one of "
+                    "23.00, 8.00, 5.00, or 0.00"
                 )
         if self.shipping_vat_rate not in ALLOWED_VAT_RATES:
             raise ValueError("shipping_vat_rate must be one of the approved VAT rates")
@@ -95,8 +121,20 @@ class GeneratorConfig(BaseModel):
 
     def validate_for_generation(self) -> None:
         """Require a user-supplied mapping before any catalogue is generated."""
-        if not self.product_categories or not self.category_to_vat_rate:
+        if set(self.product_subcategory_to_vat_rate) != PRODUCT_SUBCATEGORIES:
+            missing = PRODUCT_SUBCATEGORIES.difference(
+                self.product_subcategory_to_vat_rate
+            )
+            extra = set(self.product_subcategory_to_vat_rate).difference(
+                PRODUCT_SUBCATEGORIES
+            )
+            details = []
+            if missing:
+                details.append(f"missing: {', '.join(sorted(missing))}")
+            if extra:
+                details.append(f"unknown: {', '.join(sorted(extra))}")
             raise ValueError(
-                "Configure product_categories and category_to_vat_rate explicitly before "
-                "generating a catalogue; placeholder categories are not provided."
+                "Configure product_subcategory_to_vat_rate with one explicit VAT rate "
+                "for every supported product subcategory before generating a catalogue"
+                + (f" ({'; '.join(details)})" if details else "")
             )

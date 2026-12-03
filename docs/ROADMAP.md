@@ -20,7 +20,7 @@
 - [ ] Require explicit history end date and incremental target date
 - [ ] Define warehouse assortments containing approximately 60% of the product catalog per warehouse
 - [ ] Initialize stock with opening inventory movements
-- [ ] Implement customer and product generation
+- [x] Implement customer and product generation
 - [ ] Implement order and order item generation
 - [ ] Implement payment generation
 - [ ] Implement inventory generation

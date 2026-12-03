@@ -13,16 +13,10 @@ Install the approved Python dependencies:
 python -m pip install -r requirements.txt
 ```
 
-Create a JSON configuration with explicit history dates and product categories with
-their VAT mapping. The example below intentionally has **no categories or mappings**;
-replace both empty values with configured category labels and synthetic rates before
-running. VAT is assigned per product: the mapping may be based on subcategories or
-individual products, and the six broad top-level PizzaLab categories do not imply one
-uniform rate each. The current configuration supports category-keyed mappings, so use
-sufficiently specific subcategory labels when products within a top-level category need
-different rates; individual-product overrides are not exposed by the current config.
-The rates are limited to the approved synthetic values and are not legally authoritative
-Polish VAT classifications.
+Create a JSON configuration with explicit history dates and a VAT mapping for every
+supported product subcategory. The six top-level PizzaLab categories are fixed by the
+catalog; the subcategory mapping is configurable. The VAT rates below are illustrative
+synthetic assumptions, not legally authoritative Polish VAT classifications.
 
 ```json
 {
@@ -36,8 +30,30 @@ Polish VAT classifications.
   "incremental_orders_per_day": null,
   "incremental_customers_per_day": null,
   "seed": 42,
-  "product_categories": [],
-  "category_to_vat_rate": {},
+  "product_subcategory_to_vat_rate": {
+    "Home Ovens": "23.00",
+    "Professional Ovens": "23.00",
+    "Dough Mixers": "23.00",
+    "Kitchen Equipment": "23.00",
+    "Flour": "5.00",
+    "Yeast": "8.00",
+    "Semolina": "5.00",
+    "Dough Ingredients": "8.00",
+    "Mozzarella": "5.00",
+    "Fior di Latte": "5.00",
+    "Other Cheese": "8.00",
+    "Tomatoes": "5.00",
+    "Salami & Meat": "8.00",
+    "Olives": "5.00",
+    "Oils & Sauces": "8.00",
+    "Spices": "8.00",
+    "Pizza Peels": "23.00",
+    "Cutters & Scrapers": "23.00",
+    "Baking Stones & Trays": "23.00",
+    "Dough Boxes": "23.00",
+    "Food Containers": "23.00",
+    "Packaging": "0.00"
+  },
   "shipping_vat_rate": "23.00",
   "output_dir": "data/synthetic",
   "anomalies": {
@@ -69,18 +85,55 @@ resuming does not recalculate them from the accumulated output. Set
 rates to override those averages. Incremental order item counts use the historical integer
 average, with at least one item per generated order.
 
-Other generation distributions are explicit synthetic assumptions: product net prices
-range from PLN 5.00 to PLN 1,000.00; net shipping fees range from PLN 5.00 to PLN 25.00;
-line quantities range from 1 to 3; line discounts are selected from 0%, 5%, and 10%;
-and 5% of orders default to guest checkout. These settings are configurable where
-exposed by the model, and are not statements about actual retailer behaviour.
+Other generation distributions are explicit synthetic assumptions: net shipping fees
+range from PLN 5.00 to PLN 25.00; line quantities range from 1 to 3; line discounts are
+selected from 0%, 5%, and 10%; and 5% of orders default to guest checkout. These settings
+are configurable where exposed by the model, and are not statements about actual
+retailer behaviour.
+
+### PizzaLab product catalog
+
+The shared catalog serves both individual and business customers. It uses these fixed
+top-level `products.category` values and internal subcategories:
+
+| Top-level category | Subcategories |
+|---|---|
+| Ovens & Equipment | Home Ovens; Professional Ovens; Dough Mixers; Kitchen Equipment |
+| Flour & Dough | Flour; Yeast; Semolina; Dough Ingredients |
+| Cheese & Dairy | Mozzarella; Fior di Latte; Other Cheese |
+| Sauces & Toppings | Tomatoes; Salami & Meat; Olives; Oils & Sauces; Spices |
+| Pizza Accessories | Pizza Peels; Cutters & Scrapers; Baking Stones & Trays |
+| Pizzeria Supplies | Dough Boxes; Food Containers; Packaging |
+
+Subcategories are used internally to select product templates and VAT rates. They are
+not persisted: the existing source schema has one `category` column, which stores the
+top-level category. No source columns or entities are added.
+
+At the 1,000-product baseline, deterministic category quotas allocate 10% to Ovens &
+Equipment, 24% to Flour & Dough, 12% to Cheese & Dairy, 22% to Sauces & Toppings, and
+16% each to Pizza Accessories and Pizzeria Supplies. Ingredients and consumables thus
+make up 58% of the catalog, with equipment as the smaller, higher-priced share. Product
+templates use named product lines, brands, and plausible pack sizes or equipment
+specifications rather than random adjective/name combinations. Their configured net
+price ranges are PLN 80–45,000 for Ovens & Equipment, PLN 2–300 for Flour & Dough,
+PLN 8–260 for Cheese & Dairy, PLN 2–150 for Sauces & Toppings, PLN 15–500 for Pizza
+Accessories, and PLN 5–400 for Pizzeria Supplies. A particular seed may not select
+every endpoint in a range.
+
+Product SKUs are unique and repeatable for the same seed and product count. The seed
+also controls which template variants are selected and their catalogue prices. The
+same products are available to both customer types; there are no segment-specific
+catalogs or prices.
 
 ### VAT
 
-Generator product category labels are configuration inputs; `product_categories` must
-match the keys of `category_to_vat_rate` exactly before generation. Each configured rate
-must be `23.00`, `8.00`, `5.00`, or `0.00`; product rates are assigned deterministically
-and copied to order items. `shipping_vat_rate` is independent and defaults to `23.00`.
+`product_subcategory_to_vat_rate` must contain exactly one entry for every supported
+subcategory. Each configured rate must be `23.00`, `8.00`, `5.00`, or `0.00`; the
+illustrative mapping in the configuration example intentionally varies within some
+top-level categories. These are configurable synthetic assumptions only, not legal
+classifications or tax advice. Product rates are assigned deterministically and copied
+to order items as purchase-time snapshots. `shipping_vat_rate` is independent and
+defaults to `23.00`.
 
 ### Inventory assumptions
 
@@ -163,7 +216,7 @@ reconstruct those transitions afterward. Mutable current-state entities may be r
 in later batches with the same ID; consumers should upsert those entities and append
 event-history entities.
 
-No VAT mapping has been approved, so a final catalogue cannot be generated until the
-user supplies the configured category labels and rates. The replenishment
-quantities/cadence and synthetic price, shipping-fee, guest-order, and return-condition
-assumptions are generator choices, not claims about actual Polish retail operations.
+The product VAT mapping must be explicitly supplied in the configuration. The
+replenishment quantities/cadence and synthetic catalog, shipping-fee, guest-order, and
+return-condition assumptions are generator choices, not claims about actual Polish
+retail operations.

@@ -5,10 +5,17 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from ecommerce_ops.synthetic_data.config import GeneratorConfig
+from ecommerce_ops.synthetic_data.catalog import _select_products
+from ecommerce_ops.synthetic_data.config import (
+    ALLOWED_VAT_RATES,
+    PRODUCT_CATEGORIES,
+    PRODUCT_SUBCATEGORIES,
+    GeneratorConfig,
+)
 from ecommerce_ops.synthetic_data.generator import SyntheticDataGenerator, WARSAW
 from ecommerce_ops.synthetic_data.inventory import can_reserve
 from ecommerce_ops.synthetic_data.output import ENTITY_COLUMNS, verify_batch
@@ -29,10 +36,8 @@ def small_config(output_dir: Path, **overrides: object) -> GeneratorConfig:
         "order_count": 6,
         "order_item_count": 12,
         "seed": 42,
-        "product_categories": ["provisional-category-a", "provisional-category-b"],
-        "category_to_vat_rate": {
-            "provisional-category-a": Decimal("23.00"),
-            "provisional-category-b": Decimal("0.00"),
+        "product_subcategory_to_vat_rate": {
+            subcategory: Decimal("23.00") for subcategory in PRODUCT_SUBCATEGORIES
         },
         "output_dir": output_dir,
     }
@@ -440,7 +445,176 @@ def test_validation_rejects_refund_timestamps_before_payment_and_request(
     assert any("successful refunds exceed payment" in issue for issue in error.value.issues)
 
 
-def test_catalogue_generation_requires_explicit_vat_categories(tmp_path: Path) -> None:
+def _generated_catalog(
+    output_dir: Path,
+    *,
+    seed: int = 42,
+    product_count: int = 1_000,
+    vat_mapping: dict[str, Decimal] | None = None,
+) -> dict[str, Any]:
+    mapping = (
+        vat_mapping
+        if vat_mapping is not None
+        else {
+            subcategory: tuple(sorted(ALLOWED_VAT_RATES))[index % len(ALLOWED_VAT_RATES)]
+            for index, subcategory in enumerate(sorted(PRODUCT_SUBCATEGORIES))
+        }
+    )
+    config = small_config(
+        output_dir,
+        start_date=date(2026, 1, 1),
+        end_date=date(2026, 1, 1),
+        customer_count=0,
+        product_count=product_count,
+        warehouse_count=3,
+        order_count=0,
+        order_item_count=0,
+        seed=seed,
+        product_subcategory_to_vat_rate=mapping,
+    )
+    return SyntheticDataGenerator(config).state["catalog"]
+
+
+def test_catalogue_baseline_has_pizzalab_categories_and_valid_products(
+    tmp_path: Path,
+) -> None:
+    catalog = _generated_catalog(tmp_path / "baseline")
+    products = list(catalog["products"].values())
+
+    assert len(products) == 1_000
+    assert {product["category"] for product in products} == set(PRODUCT_CATEGORIES)
+    assert len({product["sku"] for product in products}) == len(products)
+    assert all(product["product_name"].strip() for product in products)
+    assert all(
+        product["brand"].strip()
+        and product["product_name"].startswith(f"{product['brand']} ")
+        for product in products
+    )
+    assert all(Decimal(product["unit_price_net"]) > 0 for product in products)
+    assert all(Decimal(product["vat_rate"]) in ALLOWED_VAT_RATES for product in products)
+    assert all(
+        set(product)
+        == {
+            "product_id",
+            "sku",
+            "product_name",
+            "category",
+            "brand",
+            "unit_price_net",
+            "vat_rate",
+            "is_active",
+            "created_at",
+            "updated_at",
+        }
+        for product in products
+    )
+    assert {Decimal(product["vat_rate"]) for product in products} == ALLOWED_VAT_RATES
+    assert sum(
+        product["category"]
+        in {"Flour & Dough", "Cheese & Dairy", "Sauces & Toppings"}
+        for product in products
+    ) == 580
+    assert sum(product["category"] == "Ovens & Equipment" for product in products) == 100
+    assert all(len(assortment) == 600 for assortment in catalog["assortments"].values())
+
+
+def test_catalogue_seed_is_reproducible_and_changes_product_selection(
+    tmp_path: Path,
+) -> None:
+    first = _generated_catalog(tmp_path / "first")
+    repeated = _generated_catalog(tmp_path / "repeated")
+    other_seed = _generated_catalog(tmp_path / "other-seed", seed=43)
+    first_products = list(first["products"].values())
+    other_products = list(other_seed["products"].values())
+
+    assert first == repeated
+    assert [product["sku"] for product in first_products] == [
+        product["sku"] for product in other_products
+    ]
+    assert first_products != other_products
+
+
+def test_catalogue_vat_mapping_is_configurable_by_subcategory(
+    tmp_path: Path,
+) -> None:
+    base_mapping = {
+        subcategory: Decimal("23.00") for subcategory in PRODUCT_SUBCATEGORIES
+    }
+    changed_mapping = dict(base_mapping)
+    changed_mapping["Yeast"] = Decimal("8.00")
+    base_products = _generated_catalog(
+        tmp_path / "base-vat", vat_mapping=base_mapping
+    )["products"]
+    changed_products = _generated_catalog(
+        tmp_path / "changed-vat", vat_mapping=changed_mapping
+    )["products"]
+    changed_rows = [
+        (base_products[product_id], changed_products[product_id])
+        for product_id in base_products
+        if base_products[product_id]["vat_rate"] != changed_products[product_id]["vat_rate"]
+    ]
+
+    assert changed_rows
+    assert all(previous["vat_rate"] == "23.00" for previous, _ in changed_rows)
+    assert all(current["vat_rate"] == "8.00" for _, current in changed_rows)
+    assert all(
+        {
+            key: value
+            for key, value in previous.items()
+            if key != "vat_rate"
+        }
+        == {
+            key: value
+            for key, value in current.items()
+            if key != "vat_rate"
+        }
+        for previous, current in changed_rows
+    )
+
+
+def test_catalogue_products_use_configured_subcategory_vat_rates(
+    tmp_path: Path,
+) -> None:
+    vat_mapping = {
+        "Home Ovens": Decimal("23.00"),
+        "Professional Ovens": Decimal("23.00"),
+        "Dough Mixers": Decimal("23.00"),
+        "Kitchen Equipment": Decimal("23.00"),
+        "Flour": Decimal("5.00"),
+        "Yeast": Decimal("8.00"),
+        "Semolina": Decimal("5.00"),
+        "Dough Ingredients": Decimal("8.00"),
+        "Mozzarella": Decimal("5.00"),
+        "Fior di Latte": Decimal("5.00"),
+        "Other Cheese": Decimal("8.00"),
+        "Tomatoes": Decimal("5.00"),
+        "Salami & Meat": Decimal("8.00"),
+        "Olives": Decimal("5.00"),
+        "Oils & Sauces": Decimal("8.00"),
+        "Spices": Decimal("8.00"),
+        "Pizza Peels": Decimal("23.00"),
+        "Cutters & Scrapers": Decimal("23.00"),
+        "Baking Stones & Trays": Decimal("23.00"),
+        "Dough Boxes": Decimal("23.00"),
+        "Food Containers": Decimal("23.00"),
+        "Packaging": Decimal("0.00"),
+    }
+    catalog = _generated_catalog(
+        tmp_path / "subcategory-vat", vat_mapping=vat_mapping
+    )
+    products = list(catalog["products"].values())
+    selected_products = _select_products(product_count=1_000, seed=42)
+
+    assert len(products) == len(selected_products)
+    assert all(
+        product["vat_rate"] == f"{vat_mapping[candidate['subcategory']]:.2f}"
+        for product, candidate in zip(products, selected_products, strict=True)
+    )
+
+
+def test_catalogue_generation_requires_explicit_subcategory_vat_mapping(
+    tmp_path: Path,
+) -> None:
     config = GeneratorConfig(
         start_date=date(2026, 1, 1),
         end_date=date(2026, 1, 1),
@@ -452,5 +626,7 @@ def test_catalogue_generation_requires_explicit_vat_categories(tmp_path: Path) -
         output_dir=tmp_path,
     )
 
-    with pytest.raises(ValueError, match="Configure product_categories"):
+    with pytest.raises(
+        ValueError, match="Configure product_subcategory_to_vat_rate"
+    ):
         SyntheticDataGenerator(config)
