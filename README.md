@@ -50,7 +50,7 @@ Docker Compose provides a reproducible local environment, while GitHub Actions a
 
 ## Project Status
 
-**Current stage:** Project Design
+**Current stage:** Synthetic Data Generation
 
 The project is being developed incrementally, with an emphasis on maintainability, data reliability, and realistic business logic.
 
@@ -61,6 +61,7 @@ The project is being developed incrementally, with an emphasis on maintainabilit
 - [Business Processes](docs/BUSINESS_PROCESSES.md)
 - [Data Dictionary](docs/DATA_DICTIONARY.md)
 - [Roadmap](docs/ROADMAP.md)
+- [Synthetic Data Generator](docs/SYNTHETIC_DATA_GENERATOR.md)
 
 ## Future Extensions
 

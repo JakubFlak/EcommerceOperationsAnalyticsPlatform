@@ -1,0 +1,4 @@
+Faker>=30,<40
+pydantic>=2,<3
+pytest>=8,<9
+tzdata>=2024.1
