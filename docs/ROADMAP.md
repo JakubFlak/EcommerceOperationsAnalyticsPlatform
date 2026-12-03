@@ -21,7 +21,7 @@
 - [x] Define warehouse assortments containing approximately 60% of the product catalog per warehouse
 - [x] Initialize stock with opening inventory movements
 - [x] Implement customer and product generation
-- [ ] Implement order and order item generation
+- [x] Implement order and order item generation
 - [ ] Implement payment generation
 - [ ] Implement inventory generation
 - [ ] Implement shipment generation

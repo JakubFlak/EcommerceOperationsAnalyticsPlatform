@@ -439,7 +439,58 @@ class SyntheticDataGenerator:
         products_by_id = self.state["catalog"]["products"]
         selected_products = [products_by_id[str(product_id)] for product_id in product_ids]
 
-        guest = Decimal(str(rng.random())) < self.config.guest_order_rate
+        if "guest" not in payload:
+            payload["guest"] = (
+                Decimal(str(rng.random())) < self.config.guest_order_rate
+            )
+        guest = payload["guest"]
+        if not guest and not self.state["available_customer_ids"]:
+            next_customer_at = None
+            for customer in self.state["customers"].values():
+                customer_created_at = datetime.fromisoformat(
+                    customer["created_at"].replace("Z", "+00:00")
+                )
+                if (
+                    customer_created_at >= at
+                    and (
+                        next_customer_at is None
+                        or customer_created_at < next_customer_at
+                    )
+                ):
+                    next_customer_at = customer_created_at
+            if next_customer_at is None:
+                next_customer_day = min(
+                    (
+                        _from_timestamp_key(event[0])
+                        for event in self.queue
+                        if event[2] == "generate_day"
+                        and event[3]["customer_count"] > 0
+                        and event[0] >= _timestamp_key(at)
+                    ),
+                    default=None,
+                )
+                next_customer_at = next_customer_day
+            if next_customer_at is None:
+                incremental_customer_rate = (
+                    self.config.incremental_customers_per_day
+                    if self.config.incremental_customers_per_day is not None
+                    else Decimal(self.config.customer_count)
+                    / Decimal((self.config.end_date - self.config.start_date).days + 1)
+                )
+                if incremental_customer_rate > 0:
+                    next_customer_day = max(
+                        at.astimezone(WARSAW).date() + timedelta(days=1),
+                        self.config.end_date + timedelta(days=1),
+                    )
+                    next_customer_at = _local_datetime(next_customer_day)
+            if next_customer_at is None:
+                raise ValueError(
+                    f"Registered order {order_id} cannot be created because no "
+                    "customer is available or scheduled for creation."
+                )
+            self._schedule(next_customer_at, "order_created", payload)
+            return
+
         customer_id: int | None = None
         if not guest and self.state["available_customer_ids"]:
             customer_id = rng.choice(self.state["available_customer_ids"])

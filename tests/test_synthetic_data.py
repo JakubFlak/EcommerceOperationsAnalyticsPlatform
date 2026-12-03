@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ from ecommerce_ops.synthetic_data.config import (
 )
 from ecommerce_ops.synthetic_data.generator import SyntheticDataGenerator, WARSAW
 from ecommerce_ops.synthetic_data.inventory import can_reserve
+from ecommerce_ops.synthetic_data.orders import ORDER_TRANSITIONS, line_gross, order_gross
 from ecommerce_ops.synthetic_data.output import ENTITY_COLUMNS, verify_batch
 from ecommerce_ops.synthetic_data.validation import (
     DatasetValidationError,
@@ -216,6 +217,28 @@ def test_full_lifecycle_late_arrivals_returns_and_manifest_validation(
 
     data, anomaly_records = load_dataset(output_dir)
     validate_dataset(data, anomaly_records)
+    history_by_order: dict[int, list[dict[str, Any]]] = {}
+    for history in data["order_status_history"]:
+        history_by_order.setdefault(history["order_id"], []).append(history)
+    for order in data["orders"]:
+        history = sorted(
+            history_by_order[order["order_id"]],
+            key=lambda row: row["changed_at"],
+        )
+        assert history[0]["order_status"] == "created"
+        assert history[-1]["order_status"] == order["order_status"]
+        assert all(row["changed_at"] >= order["created_at"] for row in history)
+        assert all(
+            row["order_status"] in ORDER_TRANSITIONS[previous["order_status"]]
+            for previous, row in zip(history, history[1:])
+        )
+        assert order["updated_at"] == history[-1]["changed_at"]
+        if order["completed_at"] is not None:
+            assert order["completed_at"] == next(
+                row["changed_at"]
+                for row in history
+                if row["order_status"] == "delivered"
+            )
     assert len(data["orders"]) == 3
     assert len(data["order_items"]) == 6
     assert len(data["customers"]) == 3
@@ -354,6 +377,170 @@ def test_initial_order_item_count_is_exact_and_non_empty_per_order(
     assert len(data["order_items"]) == config.order_item_count
     assert set(item_counts) == {order["order_id"] for order in data["orders"]}
     assert sorted(item_counts.values()) == [2, 2, 2, 2, 3]
+    assert {
+        order["created_at"][:10] for order in data["orders"]
+    } == {f"2026-01-0{day}" for day in range(1, 6)}
+
+
+def test_guest_checkout_and_registered_customer_segments(tmp_path: Path) -> None:
+    registered_dir = tmp_path / "registered-orders"
+    registered_config = small_config(
+        registered_dir,
+        customer_count=10,
+        order_count=30,
+        order_item_count=30,
+        guest_order_rate=Decimal("0"),
+    )
+    registered_generator = SyntheticDataGenerator(registered_config)
+    customer_rng = registered_generator._rng("customer-time", 1)
+    first_customer_at = datetime.combine(
+        date(2026, 1, 1),
+        time(customer_rng.randint(8, 18), customer_rng.randint(0, 59)),
+        tzinfo=WARSAW,
+    )
+    order_rng = registered_generator._rng("order-time", 1)
+    first_order_at = datetime.combine(
+        date(2026, 1, 1),
+        time(order_rng.randint(9, 21), order_rng.randint(0, 59)),
+        tzinfo=WARSAW,
+    )
+    assert first_order_at < first_customer_at
+
+    registered_generator.run(date(2026, 1, 5))
+    registered_data, _ = load_dataset(registered_dir)
+
+    customer_by_id = {
+        customer["customer_id"]: customer for customer in registered_data["customers"]
+    }
+    assert all(order["customer_id"] is not None for order in registered_data["orders"])
+    assert {
+        customer_by_id[order["customer_id"]]["customer_type"]
+        for order in registered_data["orders"]
+    } == {"individual", "business"}
+    assert all(
+        customer_by_id[order["customer_id"]]["created_at"] <= order["created_at"]
+        for order in registered_data["orders"]
+    )
+
+    guest_dir = tmp_path / "guest-orders"
+    guest_config = small_config(
+        guest_dir,
+        customer_count=2,
+        order_count=6,
+        order_item_count=6,
+        guest_order_rate=Decimal("1"),
+    )
+    SyntheticDataGenerator(guest_config).run(date(2026, 1, 5))
+    guest_data, _ = load_dataset(guest_dir)
+    assert len(guest_data["orders"]) == guest_config.order_count
+    assert all(order["customer_id"] is None for order in guest_data["orders"])
+
+
+def test_registered_orders_wait_for_customers_created_later(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "later-customer"
+    config = small_config(
+        output_dir,
+        customer_count=1,
+        order_count=5,
+        order_item_count=5,
+        guest_order_rate=Decimal("0"),
+    )
+    SyntheticDataGenerator(config).run(date(2026, 1, 5))
+    data, _ = load_dataset(output_dir)
+
+    customer = data["customers"][0]
+    assert customer["created_at"].startswith("2026-01-05")
+    assert all(order["customer_id"] == customer["customer_id"] for order in data["orders"])
+    assert all(order["created_at"] >= customer["created_at"] for order in data["orders"])
+
+
+def test_registered_order_fails_when_no_customer_can_be_created(
+    tmp_path: Path,
+) -> None:
+    config = small_config(
+        tmp_path / "no-customers",
+        customer_count=0,
+        order_count=5,
+        order_item_count=5,
+        guest_order_rate=Decimal("0"),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Registered order .* no customer is available or scheduled",
+    ):
+        SyntheticDataGenerator(config).run(date(2026, 1, 5))
+
+
+def test_order_items_snapshot_catalog_and_apply_documented_rounding(
+    tmp_path: Path,
+) -> None:
+    output_dir = tmp_path / "order-financials"
+    vat_mapping = {
+        subcategory: Decimal("23.00") for subcategory in PRODUCT_SUBCATEGORIES
+    }
+    vat_mapping["Flour"] = Decimal("5.00")
+    config = small_config(
+        output_dir,
+        order_count=2,
+        order_item_count=3,
+        product_subcategory_to_vat_rate=vat_mapping,
+        shipping_vat_rate=Decimal("5.00"),
+    )
+    SyntheticDataGenerator(config).run(date(2026, 1, 12))
+    data, anomalies = load_dataset(output_dir)
+    validate_dataset(data, anomalies)
+
+    products_by_id = {row["product_id"]: row for row in data["products"]}
+    items_by_order: dict[int, list[dict[str, Any]]] = {}
+    for item in data["order_items"]:
+        product = products_by_id[item["product_id"]]
+        assert item["unit_price_net"] == product["unit_price_net"]
+        assert item["vat_rate"] == product["vat_rate"]
+        assert 1 <= item["quantity"] <= 3
+        line_net = (
+            Decimal(item["quantity"]) * Decimal(item["unit_price_net"])
+            - Decimal(item["discount_amount_net"])
+        )
+        assert Decimal("0.00") <= Decimal(item["discount_amount_net"])
+        assert line_net >= 0
+        items_by_order.setdefault(item["order_id"], []).append(item)
+
+    orders_by_id = {row["order_id"]: row for row in data["orders"]}
+    gross_by_order = {
+        order_id: order_gross(
+            items,
+            orders_by_id[order_id]["shipping_fee_net"],
+            orders_by_id[order_id]["shipping_vat_rate"],
+        )
+        for order_id, items in items_by_order.items()
+    }
+    assert all(
+        Decimal(payment["amount_gross"]) == gross_by_order[payment["order_id"]]
+        for payment in data["payments"]
+    )
+    assert line_gross(
+        {
+            "quantity": 1,
+            "unit_price_net": "0.10",
+            "discount_amount_net": "0.00",
+            "vat_rate": "5.00",
+        }
+    ) == Decimal("0.11")
+    assert order_gross(
+        [
+            {
+                "quantity": 1,
+                "unit_price_net": "0.10",
+                "discount_amount_net": "0.00",
+                "vat_rate": "5.00",
+            }
+        ],
+        "0.10",
+        "5.00",
+    ) == Decimal("0.22")
 
 
 def test_validation_rejects_payment_amount_and_timestamp_inconsistencies(
