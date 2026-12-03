@@ -7,9 +7,11 @@ The project focuses on building reliable data pipelines and analytical models th
 
 ## Business Context
 
-The platform simulates a medium-sized e-commerce retailer operating exclusively in Poland.
+The platform simulates PizzaLab, a medium-sized Polish specialist e-commerce store selling pizza-making equipment, ingredients, and accessories to home customers (B2C) and professional pizzerias (B2B).
 
-The initial scope uses PLN only, Polish VAT assumptions, and no international sales or multi-currency support.
+The initial scope is Poland-only and PLN-only, with simplified Polish VAT assumptions and no international sales or multi-currency support. PizzaLab operates three warehouses in Poland.
+
+The initial product taxonomy covers Ovens & Equipment, Flour & Dough, Cheese & Dairy, Sauces & Toppings, Pizza Accessories, and Pizzeria Supplies. These are product categories, not separate source systems or database domains.
 
 Data originates from multiple independent business systems, each responsible for a different part of the order-to-cash process.
 

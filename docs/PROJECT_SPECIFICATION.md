@@ -18,16 +18,32 @@ The project demonstrates practical competencies in:
 
 ## 2. Business Context
 
-The simulated company is an e-commerce retailer operating exclusively in Poland.
+The simulated company is PizzaLab, a medium-sized Polish specialist e-commerce store selling pizza-making equipment, ingredients, and accessories. It serves two customer segments through the same e-commerce platform and source systems:
+
+- **B2C — Home customers:** Individual pizza enthusiasts, typically placing smaller and less frequent orders for home ovens, flour, ingredients, and accessories.
+- **B2B — Professional pizzerias:** Businesses purchasing for daily operations, typically placing larger and more frequent orders for ingredients in larger quantities, professional equipment, and accessories.
+
+The initial product taxonomy is:
+
+1. **Ovens & Equipment:** Electric, gas, and wood-fired pizza ovens; mixers and other dough preparation equipment; professional kitchen equipment.
+2. **Flour & Dough:** Tipo 00, tipo 0, and wholegrain flour; semolina; yeast, olive oil, and other dough ingredients.
+3. **Cheese & Dairy:** Mozzarella, fior di latte, and other cheeses.
+4. **Sauces & Toppings:** Tomatoes, passata, salami, olives, oils, sauces, and spices.
+5. **Pizza Accessories:** Pizza peels, dough scrapers, cutters, baking stones, and trays.
+6. **Pizzeria Supplies:** Dough boxes, containers, packaging, and other professional supplies.
+
+These are initial business categories represented by the existing product category attribute; they do not require separate database tables or source domains.
 
 Initial business assumptions:
 
+- PizzaLab operates exclusively in Poland, with three warehouses located in Poland.
 - The company operates in PLN only.
 - No international sales or multi-currency support is included.
 - The synthetic generator supports VAT rates of 23.00%, 8.00%, 5.00%, and 0.00% for products.
-- Each product has one catalogue VAT rate, assigned deterministically through an explicit, configurable category-to-rate mapping.
+- Product VAT rates use simplified synthetic assumptions, not legally authoritative VAT classifications. Each product has one catalogue VAT rate, assigned deterministically through an explicit, configurable product-level mapping that may be based on product subcategories or individual products. The six broad top-level categories do not imply one common rate for all products in a category.
 - The product VAT rate is copied to each order item as a purchase-time snapshot; historical order-item rates do not change when the catalogue changes.
 - Shipping is a separately priced delivery service with its own VAT rate. The default shipping VAT rate is 23.00% and is configurable as a generator input. This is a synthetic-project simplification, not a complete implementation of Polish tax rules.
+- Individual and business customers use the same order-to-cash process; there are no separate B2B systems or order-processing domains.
 - Guest checkout is supported.
 - Customer-facing discounts are assigned to individual order items.
 - The company sells physical products.
@@ -50,6 +66,8 @@ It should help answer questions such as:
 - Which products are at risk of running out of stock?
 - Which carriers have the highest delivery delay rates?
 - How do returns and refunds affect net sales?
+- How do order value, order frequency, and repeat purchasing differ between registered individual and business customers?
+- Which product categories contribute most to order-item sales for each customer segment?
 - Are operational datasets complete and up to date?
 
 ## 4. Data Sources
@@ -153,9 +171,9 @@ The documentation does not define default anomaly percentages or rates. Those se
 
 ### Synthetic VAT policy
 
-The generator supports product VAT rates of 23.00%, 8.00%, 5.00%, and 0.00%. Product VAT assignment must be deterministic and use an explicit, configurable category-to-rate mapping; the generator must not randomly assign a new rate to each order item. Product rates are copied to order items as purchase-time snapshots and must not be changed by later catalogue updates.
+The generator supports product VAT rates of 23.00%, 8.00%, 5.00%, and 0.00%. Product VAT assignment must be deterministic and use an explicit, configurable product-level mapping, which may be based on product subcategories or individual products; the six broad top-level categories do not imply a uniform rate within each category. The generator must not randomly assign a new rate to each order item. Product rates are copied to order items as purchase-time snapshots and must not be changed by later catalogue updates.
 
-Shipping is a separately priced delivery service with its own VAT rate. Its default rate is 23.00%, configurable as a generator input. This treatment is a documented simplification for the synthetic project, not a complete implementation of Polish tax rules. Product categories are not yet sufficiently defined for a concrete mapping; configure the mapping during Stage 1 without inventing category names or legal VAT classifications.
+Shipping is a separately priced delivery service with its own VAT rate. Its default rate is 23.00%, configurable as a generator input. These VAT assumptions are a simplification for the synthetic project, not a complete implementation of Polish tax rules or legally authoritative classifications. Configure the product-level mapping during Stage 1.
 
 ### Configurable synthetic data baseline
 

@@ -7,7 +7,11 @@ The platform focuses on the Order-to-Cash business process.
 
 Order-to-Cash represents the lifecycle from customer order creation through payment collection and order fulfillment to delivery, returns, and refunds.
 
-The process spans multiple independent operational systems.
+The simulated business is PizzaLab, a Polish specialist e-commerce store serving B2C home customers and B2B professional pizzerias. Both segments use the same platform and Order-to-Cash process. Registered customers are classified by the existing `customer_type` (`individual` or `business`); guest orders have no registered customer and cannot be assigned to either segment.
+
+PizzaLab's initial product categories are Ovens & Equipment, Flour & Dough, Cheese & Dairy, Sauces & Toppings, Pizza Accessories, and Pizzeria Supplies. They are values of the existing product category attribute, not separate business processes or source domains.
+
+The process spans the same five source domains: E-commerce, Payments, WMS / Inventory, Logistics, and Returns.
 
 ## 2. Order Lifecycle
 
@@ -56,11 +60,13 @@ An order represents a customer's purchase transaction.
 
 Guest checkout is supported. An order may therefore have no registered customer; in that case, `customer_id` is nullable. Registered customers may have multiple orders.
 
+For registered customers, `customer_type = individual` represents the B2C home-customer segment and `customer_type = business` represents the B2B pizzeria segment. Guest orders remain unsegmented. These attributes support order-value and purchase-frequency comparisons without introducing separate order flows.
+
 An order contains multiple order items, and an order item identifies the purchased product and quantity. A product can appear in more than one order item across different orders. The order and order-item records support item-level fulfilment, return, and refund analysis.
 
 Shipping address fields are purchase-time snapshots stored on the order. They are not derived from the customer's current address.
 
-Products can have catalogue prices and VAT rates that change over time. Each product has one catalogue VAT rate, assigned deterministically using an explicit, configurable category-to-rate mapping. The generator supports 23.00%, 8.00%, 5.00%, and 0.00% product rates; the concrete category mapping will be configured during Stage 1. The order item retains `unit_price_net` and `vat_rate` as purchase-time snapshots, so historical sales are not recalculated using current catalogue prices or VAT rates. A product's VAT rate is not randomly reassigned per order item.
+Products can have catalogue prices and VAT rates that change over time. Each product has one catalogue VAT rate, assigned deterministically using an explicit, configurable product-level mapping. The mapping may be based on product subcategories or individual products; the six broad top-level categories do not imply a uniform rate for every product within a category. The generator supports simplified synthetic rates of 23.00%, 8.00%, 5.00%, and 0.00%; these are not legally authoritative VAT classifications. The order item retains `unit_price_net` and `vat_rate` as purchase-time snapshots, so historical sales are not recalculated using current catalogue prices or VAT rates. A product's VAT rate is not randomly reassigned per order item.
 
 Discounts are assigned to individual order items. `discount_amount_net` represents the net discount for the entire order line.
 

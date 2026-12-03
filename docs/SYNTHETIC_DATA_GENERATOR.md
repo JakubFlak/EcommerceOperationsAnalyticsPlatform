@@ -13,11 +13,16 @@ Install the approved Python dependencies:
 python -m pip install -r requirements.txt
 ```
 
-Create a JSON configuration with explicit history dates and a category-to-VAT mapping.
-The example below intentionally has **no categories or mappings**; replace both empty
-values with the category names and approved synthetic rates for this project before
-running. The rates are limited to the approved values and do not claim to represent
-legally correct Polish VAT classifications.
+Create a JSON configuration with explicit history dates and product categories with
+their VAT mapping. The example below intentionally has **no categories or mappings**;
+replace both empty values with configured category labels and synthetic rates before
+running. VAT is assigned per product: the mapping may be based on subcategories or
+individual products, and the six broad top-level PizzaLab categories do not imply one
+uniform rate each. The current configuration supports category-keyed mappings, so use
+sufficiently specific subcategory labels when products within a top-level category need
+different rates; individual-product overrides are not exposed by the current config.
+The rates are limited to the approved synthetic values and are not legally authoritative
+Polish VAT classifications.
 
 ```json
 {
@@ -72,10 +77,10 @@ exposed by the model, and are not statements about actual retailer behaviour.
 
 ### VAT
 
-Product category names are intentionally not supplied. `product_categories` must match
-the keys of `category_to_vat_rate` exactly before generation. Each configured rate must
-be `23.00`, `8.00`, `5.00`, or `0.00`; product rates are assigned deterministically and
-copied to order items. `shipping_vat_rate` is independent and defaults to `23.00`.
+Generator product category labels are configuration inputs; `product_categories` must
+match the keys of `category_to_vat_rate` exactly before generation. Each configured rate
+must be `23.00`, `8.00`, `5.00`, or `0.00`; product rates are assigned deterministically
+and copied to order items. `shipping_vat_rate` is independent and defaults to `23.00`.
 
 ### Inventory assumptions
 
@@ -158,7 +163,7 @@ reconstruct those transitions afterward. Mutable current-state entities may be r
 in later batches with the same ID; consumers should upsert those entities and append
 event-history entities.
 
-No product category mapping has been approved, so a final catalogue cannot be generated
-until the user supplies one. The replenishment quantities/cadence and synthetic price,
-shipping-fee, guest-order, and return-condition assumptions are generator choices, not
-claims about actual Polish retail operations.
+No VAT mapping has been approved, so a final catalogue cannot be generated until the
+user supplies the configured category labels and rates. The replenishment
+quantities/cadence and synthetic price, shipping-fee, guest-order, and return-condition
+assumptions are generator choices, not claims about actual Polish retail operations.

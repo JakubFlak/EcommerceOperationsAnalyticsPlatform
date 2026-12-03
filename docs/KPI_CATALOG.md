@@ -2,7 +2,7 @@
 
 ## Purpose and shared conventions
 
-This catalog defines business-facing metrics for the initial Poland-only, PLN-only platform. It translates the source rules and proposed dimensional model in [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md), [BUSINESS_PROCESSES.md](./BUSINESS_PROCESSES.md), [DATA_DICTIONARY.md](./DATA_DICTIONARY.md), and [ANALYTICAL_MODEL.md](./ANALYTICAL_MODEL.md). These are metric definitions for later dbt and Power BI implementation, not a claim that the models are already implemented.
+This catalog defines business-facing metrics for PizzaLab's initial Poland-only, PLN-only platform. It translates the source rules and proposed dimensional model in [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md), [BUSINESS_PROCESSES.md](./BUSINESS_PROCESSES.md), [DATA_DICTIONARY.md](./DATA_DICTIONARY.md), and [ANALYTICAL_MODEL.md](./ANALYTICAL_MODEL.md). These are metric definitions for later dbt and Power BI implementation, not a claim that the models are already implemented.
 
 - Source timestamps are stored in UTC. Reporting dates are interpreted in the Europe/Warsaw timezone.
 - Monetary measures are PLN. Gross amounts include the documented Polish VAT calculation, with two-decimal rounding where derived.
@@ -186,6 +186,17 @@ This catalog defines business-facing metrics for the initial Poland-only, PLN-on
 - **Required models:** `fct_shipments` for delivered orders; `fct_returns` for requests; `fct_orders` for order identifiers/context; `dim_date`.
 - **Business rules and exclusions:** Count each order once in the numerator even if it has multiple requests or returned-item rows. A request counts regardless of its later return status; it is a request measure, not an accepted-return or refunded-order rate.
 - **Limitations:** Recent delivered orders may not yet have had time to generate a request. No return-eligibility/observation window is defined; the rate can increase as later requests are recorded. Do not infer a rate by returned items or quantities.
+
+## Customer-segment and product-category analysis
+
+The existing customer and product attributes support B2C/B2B and category analysis without additional source entities or facts. `customer_type = individual` represents B2C home customers; `customer_type = business` represents B2B professional pizzerias. Guest orders have no registered customer segment and should be excluded from B2C/B2B comparisons or shown separately as guest orders. Product categories use the initial taxonomy in [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md).
+
+- **Average order value by customer segment:** Apply the existing AOV definition independently to each registered-customer segment. Use `fct_orders` and customer context; exclude guest orders from the segment comparison and apply identical order eligibility to each numerator and denominator.
+- **Order frequency by customer segment:** For each segment and reporting period, divide distinct orders by distinct registered customers with at least one order in that period. This is average orders per purchasing customer, not a lifetime-frequency measure.
+- **Product-category sales mix by customer segment:** Aggregate net order-item line value from `fct_order_items` by product category and registered-customer segment, then divide by the segment's total net order-item line value for the same period. Exclude guest orders from the B2C/B2B comparison or report them separately. This measures item sales before returns; shipping is not allocated to product categories.
+- **Repeat-purchase rate by customer segment:** For registered customers in each segment with at least one order during the selected period, calculate the share with two or more distinct orders in that same period. Guest orders cannot be attributed to repeat customers.
+
+Product costs are not part of the documented source model, so gross margin by category is not supported. These analyses do not change the existing five source domains or 14 source entities.
 
 ## Implementation notes and unresolved decisions
 

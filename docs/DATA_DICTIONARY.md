@@ -39,7 +39,7 @@ There are exactly five source domains: E-commerce, Payments, WMS / Inventory, Lo
 | product_id | BIGINT PK | |
 | sku | VARCHAR(50) UNIQUE | |
 | product_name | VARCHAR(255) | |
-| category | VARCHAR(100) | |
+| category | VARCHAR(100) | Initial PizzaLab product taxonomy; see [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md) |
 | brand | VARCHAR(100) | Nullable |
 | unit_price_net | NUMERIC(12,2) | Current catalogue price |
 | vat_rate | NUMERIC(4,2) | Product catalogue VAT rate; supported values are 23.00, 8.00, 5.00, and 0.00 |
@@ -49,7 +49,7 @@ There are exactly five source domains: E-commerce, Payments, WMS / Inventory, Lo
 
 Gross catalogue prices are derived analytically from `unit_price_net` and `vat_rate`.
 
-Each product has one VAT rate assigned deterministically through an explicit, configurable category-to-rate mapping. The concrete mapping will be configured during Stage 1 because product categories are not yet sufficiently defined; category names and legal VAT classifications are not inferred here.
+Each product has one VAT rate assigned deterministically through an explicit, configurable product-level mapping, which may be based on product subcategories or individual products. The six broad top-level categories do not imply one common VAT rate for every product in a category. The mapping will be configured during Stage 1 and represents simplified synthetic assumptions, not legally authoritative VAT classifications.
 
 #### orders
 
@@ -495,7 +495,7 @@ Slowly Changing Dimension Type 2 will be considered for attributes where histori
 The source model uses Polish PLN amounts only. Monetary amounts use `NUMERIC(12,2)`, and VAT rates use `NUMERIC(4,2)`. E-commerce, payment, and refund gross amounts are represented in PLN.
 
 - The synthetic generator supports product VAT rates of 23.00%, 8.00%, 5.00%, and 0.00%.
-- Product rates come from the explicit, configurable category-to-rate mapping and are copied to order items as purchase-time snapshots; they are not randomly reassigned per item.
+- Each product receives one rate from the explicit, configurable product-level mapping; rates are copied to order items as purchase-time snapshots and are not randomly reassigned per item.
 - Shipping is treated as a separately priced delivery service with its own VAT rate, defaulting to 23.00% and configurable as a generator input. This is a synthetic-project simplification, not a complete implementation of Polish tax rules.
 - Net prices and net discounts are authoritative source values.
 - VAT and gross values are derived analytically.
