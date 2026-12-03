@@ -169,13 +169,67 @@ def verify_batch(path: Path, expected_fingerprint: str) -> None:
     manifest_path = path / "manifest.json"
     if not manifest_path.exists():
         raise ValueError(f"Incomplete batch directory found: {path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest["config_fingerprint"] != expected_fingerprint:
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid batch manifest: {manifest_path}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(f"Invalid batch manifest: {manifest_path}")
+    if manifest.get("config_fingerprint") != expected_fingerprint:
         raise ValueError(f"Batch configuration does not match: {path}")
-    for file_name, metadata in manifest["files"].items():
+    if manifest.get("batch_date") != path.name:
+        raise ValueError(f"Batch date does not match directory: {path}")
+
+    expected_files = {f"{entity}.csv" for entity in ENTITY_COLUMNS}
+    expected_files.add("anomalies.json")
+    files = manifest.get("files")
+    row_counts = manifest.get("row_counts")
+    if not isinstance(files, dict) or set(files) != expected_files:
+        raise ValueError(f"Batch manifest has an incomplete file set: {path}")
+    if not isinstance(row_counts, dict) or set(row_counts) != expected_files:
+        raise ValueError(f"Batch manifest has an inconsistent row-count set: {path}")
+
+    for file_name in sorted(expected_files):
+        metadata = files[file_name]
+        if not isinstance(metadata, dict):
+            raise ValueError(f"Invalid file metadata in batch manifest: {file_name}")
+        expected_rows = metadata.get("rows")
+        if (
+            not isinstance(expected_rows, int)
+            or isinstance(expected_rows, bool)
+            or expected_rows < 0
+            or not isinstance(row_counts[file_name], int)
+            or isinstance(row_counts[file_name], bool)
+            or row_counts[file_name] != expected_rows
+        ):
+            raise ValueError(f"Invalid row count in batch manifest: {file_name}")
         file_path = path / file_name
-        if not file_path.exists() or _sha256(file_path) != metadata["sha256"]:
+        if not file_path.is_file():
             raise ValueError(f"Batch checksum mismatch: {file_path}")
+        if _sha256(file_path) != metadata.get("sha256"):
+            raise ValueError(f"Batch checksum mismatch: {file_path}")
+
+        if file_name == "anomalies.json":
+            try:
+                contents = json.loads(file_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Invalid batch file: {file_path}") from exc
+            if not isinstance(contents, list):
+                raise ValueError(f"Invalid batch file: {file_path}")
+            actual_rows = len(contents)
+        else:
+            entity = file_name[:-4]
+            try:
+                with file_path.open("r", newline="", encoding="utf-8") as stream:
+                    reader = csv.reader(stream)
+                    header = next(reader, None)
+                    if header != list(ENTITY_COLUMNS[entity]):
+                        raise ValueError(f"Invalid batch CSV header: {file_path}")
+                    actual_rows = sum(1 for _ in reader)
+            except (OSError, csv.Error) as exc:
+                raise ValueError(f"Invalid batch file: {file_path}") from exc
+        if actual_rows != expected_rows:
+            raise ValueError(f"Batch row count mismatch: {file_path}")
 
 
 def load_manifest(path: Path) -> dict[str, Any]:

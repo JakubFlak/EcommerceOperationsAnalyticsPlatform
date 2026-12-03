@@ -1684,10 +1684,122 @@ def test_repeated_target_verifies_and_skips_completed_batch(tmp_path: Path) -> N
     output_dir = tmp_path / "idempotent"
     generator = SyntheticDataGenerator(small_config(output_dir))
     generator.run(date(2026, 1, 2))
+    previous_batches = _batch_files(output_dir / "batches")
     previous_state = (output_dir / "state.json").read_bytes()
 
     assert generator.run(date(2026, 1, 2)) == []
+    assert _batch_files(output_dir / "batches") == previous_batches
     assert (output_dir / "state.json").read_bytes() == previous_state
+
+
+def test_completed_batch_verification_rejects_corrupt_or_inconsistent_output(
+    tmp_path: Path,
+) -> None:
+    for case in (
+        "corrupt_file",
+        "incorrect_row_count",
+        "missing_entity_file",
+        "missing_manifest_entry",
+    ):
+        output_dir = tmp_path / case
+        generator = SyntheticDataGenerator(small_config(output_dir))
+        generator.run(date(2026, 1, 1))
+        batch_path = output_dir / "batches" / "2026-01-01"
+        state_before = (output_dir / "state.json").read_bytes()
+
+        if case == "corrupt_file":
+            with (batch_path / "customers.csv").open("a", encoding="utf-8") as stream:
+                stream.write("corruption\n")
+            message = "checksum mismatch"
+        elif case == "incorrect_row_count":
+            manifest_path = batch_path / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["row_counts"]["customers.csv"] += 1
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            message = "row count"
+        elif case == "missing_manifest_entry":
+            manifest_path = batch_path / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["files"].pop("customers.csv")
+            manifest["row_counts"].pop("customers.csv")
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            message = "file set"
+        else:
+            (batch_path / "customers.csv").unlink()
+            message = "checksum mismatch"
+
+        with pytest.raises(ValueError, match=message):
+            generator.run(date(2026, 1, 1))
+        assert (output_dir / "state.json").read_bytes() == state_before
+
+
+def test_empty_daily_batch_has_zero_rows_for_every_entity(tmp_path: Path) -> None:
+    output_dir = tmp_path / "empty-batch"
+    config = small_config(
+        output_dir,
+        customer_count=0,
+        order_count=0,
+        order_item_count=0,
+        incremental_orders_per_day=Decimal("0"),
+        incremental_customers_per_day=Decimal("0"),
+    )
+    generator = SyntheticDataGenerator(config)
+    generator.run(date(2026, 1, 2))
+    empty_batch = output_dir / "batches" / "2026-01-02"
+    manifest = json.loads((empty_batch / "manifest.json").read_text(encoding="utf-8"))
+
+    assert set(manifest["row_counts"]) == {
+        *(f"{entity}.csv" for entity in ENTITY_COLUMNS),
+        "anomalies.json",
+    }
+    assert all(count == 0 for count in manifest["row_counts"].values())
+    verify_batch(empty_batch, generator.fingerprint)
+
+
+def test_daily_batches_respect_warsaw_midnight_across_dst(
+    tmp_path: Path,
+) -> None:
+    start_date = date(2026, 3, 29)
+    output_dir = tmp_path / "warsaw-midnight"
+    config = small_config(
+        output_dir,
+        start_date=start_date,
+        end_date=start_date,
+        customer_count=0,
+        order_count=0,
+        order_item_count=0,
+        incremental_orders_per_day=Decimal("0"),
+        incremental_customers_per_day=Decimal("0"),
+    )
+    generator = SyntheticDataGenerator(config)
+    generator._schedule(
+        datetime(2026, 3, 29, 23, 59, tzinfo=WARSAW),
+        "opening_stock",
+        {},
+    )
+    generator._schedule(
+        datetime(2026, 3, 30, 0, 0, tzinfo=WARSAW),
+        "opening_stock",
+        {},
+    )
+
+    generator.run(date(2026, 3, 29))
+    first_batch, _ = load_dataset(output_dir)
+    assert any(
+        movement["occurred_at"] == "2026-03-29T21:59:00.000000Z"
+        for movement in first_batch["inventory_movements"]
+    )
+    assert not any(
+        movement["occurred_at"] == "2026-03-29T22:00:00.000000Z"
+        for movement in first_batch["inventory_movements"]
+    )
+
+    generator.run(date(2026, 3, 30))
+    all_batches, _ = load_dataset(output_dir)
+    assert any(
+        movement["occurred_at"] == "2026-03-29T22:00:00.000000Z"
+        for movement in all_batches["inventory_movements"]
+    )
 
 
 def test_incremental_target_generates_configured_daily_volumes(tmp_path: Path) -> None:
