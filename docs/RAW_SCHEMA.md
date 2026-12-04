@@ -65,3 +65,48 @@ Python ingestion validation or dbt tests.
 Opening stock is emitted with `movement_type = 'inbound'` and
 `reference_type = 'opening_stock'`; the movement-type check also allows `adjustment` as
 documented for corrections.
+
+## Loading generated batches
+
+Install the Python dependencies with `python -m pip install -r requirements.txt`.
+Create an empty PostgreSQL database and apply the migration above. Set `DATABASE_URL`
+to a psycopg 3 connection string for that database; do not commit credentials.
+
+Generate batches with the synthetic-data generator, then ingest them oldest first:
+
+```powershell
+$env:DATABASE_URL = "postgresql://user:password@localhost:5432/ecommerce_ops"
+$env:PYTHONPATH = "src"
+python -m ecommerce_ops.ingestion --batch-date 2026-01-01 --output-dir data/synthetic
+```
+
+The command reads only `batches\<date>\`; `state.json` is not an ingestion input.
+Ingestion takes one global PostgreSQL session-level advisory lock, so batches for
+different dates are serialized as well as duplicate runs for the same date. Always load
+batches chronologically: a new batch is rejected if a later date has already succeeded.
+An identical successful batch rerun is still skipped, including when newer dates have
+succeeded. A different manifest for an already successful date is rejected. Failed loads
+can be retried as a new attempt after the underlying problem is corrected, provided no
+later batch has succeeded.
+
+If a process stops after committing a `processing` attempt, ingestion fails closed for
+that date. First confirm no loader is still active, then inspect the attempt and its
+source rows. If no source rows were committed, an operator may mark the attempt failed
+so a retry can create a new attempt:
+
+```sql
+UPDATE raw.ingestion_batches
+SET status = 'failed',
+    completed_at = CURRENT_TIMESTAMP,
+    error_message = 'Operator recovery after confirming no active loader'
+WHERE ingestion_batch_id = <attempt_id>
+  AND status = 'processing';
+```
+
+Do not mark an attempt failed until confirming the loader is no longer active; source
+rows and the success status are committed atomically.
+
+The PostgreSQL integration tests require a dedicated database whose name ends with
+`_test`, with the same migration applied. Set `TEST_DATABASE_URL` to that database and
+run `python -m pytest -q tests/test_ingestion_postgres.py`. The tests truncate Raw tables
+between cases and skip explicitly when `TEST_DATABASE_URL` is unset.
