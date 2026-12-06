@@ -3,15 +3,22 @@
 
 ## 1. Purpose
 
-This document defines the approved core e-commerce source entities and distinguishes them from planned analytical facts and dimensions.
+This document defines the approved business source entities and distinguishes them from
+planned analytical facts and dimensions. The 14 business entities are implemented as
+tables in PostgreSQL's `raw` schema. The separate technical control table
+`raw.ingestion_batches` is documented in [RAW_SCHEMA.md](./RAW_SCHEMA.md), not treated
+as a business source entity.
 
-The initial source definitions will be implemented in later stages; future source domains and analytical models remain conceptual until physical design is completed.
+The dbt project defines all 14 business tables as sources and currently contains 12
+staging views. Intermediate models, marts, and dimensional facts and dimensions are
+planned; the definitions below do not imply those analytical models have been built.
 
 ## 2. Source Entities
 
 The source model describes entities as they exist in the independent operational systems. Source identifiers are preserved for lineage and reconciliation.
 
-There are exactly five source domains: E-commerce, Payments, WMS / Inventory, Logistics, and Returns.
+There are exactly five implemented source domains: E-commerce, Payments, WMS /
+Inventory, Logistics, and Returns.
 
 ### 2.1 E-commerce Source Entities
 

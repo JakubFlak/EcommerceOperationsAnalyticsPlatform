@@ -11,7 +11,7 @@ Apply [001_create_raw_schema.sql](../scripts/sql/001_create_raw_schema.sql) to a
 PostgreSQL database, for example:
 
 ```powershell
-psql -v ON_ERROR_STOP=1 -d ecommerce_ops -f scripts\sql\001_create_raw_schema.sql
+psql -v ON_ERROR_STOP=1 -d ecommerce_ops_dev -f scripts\sql\001_create_raw_schema.sql
 ```
 
 The migration creates the `raw` schema, the ingestion control table, and all 14 source
@@ -76,7 +76,7 @@ to a psycopg 3 connection string for that database; do not commit credentials.
 Generate batches with the synthetic-data generator, then ingest them oldest first:
 
 ```powershell
-$env:DATABASE_URL = "postgresql://user:password@localhost:5432/ecommerce_ops"
+$env:DATABASE_URL = "postgresql://user:password@localhost:5432/ecommerce_ops_dev"
 $env:PYTHONPATH = "src"
 uv run python -m ecommerce_ops.ingestion --batch-date 2026-01-01 --output-dir data/synthetic
 ```

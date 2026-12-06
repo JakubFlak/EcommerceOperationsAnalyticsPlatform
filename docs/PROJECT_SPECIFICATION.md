@@ -72,7 +72,7 @@ It should help answer questions such as:
 
 ## 4. Data Sources
 
-The platform will simulate exactly five independent source domains:
+The platform simulates exactly five independent source domains:
 
 1. E-commerce
 2. Payments
@@ -140,7 +140,7 @@ The domain does not store refund transactions or amounts; refunds remain in the 
 
 The generated datasets should reflect realistic operational conditions.
 
-The generator should support:
+The generator currently supports:
 
 - A configurable 12-month historical period relative to an explicitly supplied end date.
 - Configurable daily incremental generation only through an explicitly supplied target date.
@@ -149,25 +149,19 @@ The generator should support:
 - Multiple records per business entity where appropriate.
 - Duplicate source events.
 - Late-arriving updates.
-- Missing or inconsistent records.
+- Delayed shipments.
 - Failed payments.
 - Partial returns and refunds.
-- Invalid or unexpected status transitions.
+- Configurable reservation inconsistencies.
 
-Data anomalies should be intentional and configurable.
+The anomaly categories are opt-in and require explicit rates. See
+[SYNTHETIC_DATA_GENERATOR.md](./SYNTHETIC_DATA_GENERATOR.md) for their behavior. The
+generator enforces approved lifecycle transitions and validates relationships and
+refund limits. It does not inject orphaned/missing records, refunds that exceed
+successful payments, or invalid status transitions. Cross-source reconciliation
+exceptions are target analytical cases, not currently generated anomalies.
 
-Documented anomaly categories include:
-
-- Duplicate source events.
-- Late-arriving updates.
-- Missing or inconsistent records.
-- Failed payment attempts.
-- Partial returns and refunds.
-- Invalid or unexpected status transitions.
-- Occasional inventory reservation excesses.
-- Cross-source reconciliation exceptions, such as successful payments without matching orders or refunds exceeding successful payment amounts.
-
-The documentation does not define default anomaly percentages or rates. Those settings remain unresolved and configurable.
+Anomalies are disabled by default; each enabled category requires an explicit rate.
 
 ### Synthetic VAT policy
 
@@ -195,43 +189,59 @@ Each warehouse must have an explicitly defined assortment containing approximate
 
 Opening stock must be represented by one or more opening inventory movements. It must not be represented by a separate inventory-balance entity.
 
-Entity volumes, the history window, seed, target date, assortment population, and anomaly settings must remain configurable. No anomaly percentages are approved; default anomaly rates are a later decision.
+Entity volumes, the history window, seed, target date, assortment population, and anomaly
+settings remain configurable.
 
-## 6. Technical Scope
+## 6. Technical Scope and Implementation Status
+
+The following status reflects the current repository implementation. Later-stage
+requirements below describe the target platform and are not claims of completed work.
+
+| Area | Implemented | Planned |
+|---|---|---|
+| Data generation | Daily synthetic batches across the five domains | Further generator changes as needed |
+| Ingestion and storage | Python incremental/idempotent ingestion; PostgreSQL `raw` schema with 14 business tables and `raw.ingestion_batches` | Broader orchestration and operational monitoring |
+| dbt | dbt Core 1.12.8 and dbt-postgres 1.11.0; 14 business sources; 12 staging views; 76 staging data tests (latest build and test run passed) | Intermediate models next, then marts and dimensional models |
+| Orchestration and BI | — | Airflow and Power BI |
+| Local environment and CI | — | Docker Compose and GitHub Actions |
 
 ### Data Generation and Ingestion
 
-Python will generate synthetic source data and ingest it into PostgreSQL.
+Python generates synthetic source data and ingests it into PostgreSQL.
 
-The ingestion layer should support incremental processing, idempotency, validation, logging, and recovery from failures.
+The implemented ingestion layer supports incremental processing, idempotency,
+validation, logging, and retryable recovery from failures.
 
 ### Data Storage
 
-PostgreSQL will serve as the initial database platform.
+PostgreSQL is the implemented database platform.
 
-The Raw layer will preserve source-oriented data and ingestion metadata.
+The Raw layer preserves source-oriented data and ingestion metadata.
 
 ### Data Transformation
 
-dbt Core will implement the transformation architecture:
+The target dbt transformation architecture comprises:
 
 - Staging
 - Intermediate
 - Marts
 
-The final models should follow dimensional modeling principles and have clearly defined grains.
+The planned final models should follow dimensional modeling principles and have clearly
+defined grains. Staging is implemented; Intermediate is next.
 
 ### Orchestration
 
-Apache Airflow will coordinate the data pipeline, including dependencies, retries, scheduling, and backfills.
+Apache Airflow is planned to coordinate the pipeline, including dependencies, retries,
+scheduling, and backfills.
 
 ### Data Quality
 
-pytest and dbt tests will validate application logic, data integrity, and business rules.
+pytest validates Python behavior. dbt staging data tests are implemented; further
+cross-model and business-rule tests remain planned.
 
 ### Business Intelligence
 
-Power BI will consume curated analytical models.
+Power BI is planned to consume curated analytical models.
 
 The initial reporting areas will include:
 
@@ -241,9 +251,9 @@ The initial reporting areas will include:
 
 ### CI/CD
 
-GitHub Actions will automate relevant code quality checks and tests.
+GitHub Actions automation is planned.
 
-Docker Compose will provide a reproducible local environment.
+Docker Compose is planned to provide a reproducible local environment.
 
 ## 7. Non-Functional Requirements
 

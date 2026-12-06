@@ -31,30 +31,47 @@ The platform integrates these sources into a consistent analytical environment.
 
 ## Architecture
 
-Python / Faker → PostgreSQL → dbt → Airflow → Power BI
+Synthetic data → Python ingestion → PostgreSQL `raw` → dbt staging
 
-Docker Compose provides a reproducible local environment, while GitHub Actions automates code validation and CI workflows.
+The staging layer is implemented. dbt intermediate and marts models, Airflow
+orchestration, and Power BI reporting are planned; the architecture document describes
+the complete target platform.
+
+Docker Compose and GitHub Actions are also planned.
 
 ## Technology Stack
 
 | Area | Technology |
 |---|---|
-| Data generation | Python, Faker |
-| Data ingestion | Python, Pydantic |
-| Database | PostgreSQL |
-| Data transformation | dbt Core, SQL |
-| Orchestration | Apache Airflow |
-| Environment | Docker Compose |
-| Testing | pytest, dbt tests |
-| CI/CD | GitHub Actions |
-| Visualization | Power BI |
+| Data generation | Python, Faker (implemented) |
+| Data ingestion | Python (implemented) |
+| Database | PostgreSQL (implemented) |
+| Data transformation | dbt Core 1.12.8, dbt-postgres 1.11.0 (staging implemented) |
+| Orchestration | Apache Airflow (planned) |
+| Environment | Docker Compose (planned) |
+| Testing | pytest and dbt staging tests (implemented) |
+| CI/CD | GitHub Actions (planned) |
+| Visualization | Power BI (planned) |
 | Version control | Git, GitHub |
+| Python environment | `uv` (implemented) |
 
 ## Project Status
 
-**Current stage:** Synthetic Data Generation
+**Implemented:** Synthetic daily data generation, incremental and idempotent Python
+ingestion into PostgreSQL, the `raw` schema (14 business source tables plus
+`raw.ingestion_batches`), and 12 dbt staging views. The dbt source definitions cover the
+14 business tables and exclude the technical ingestion control table. The staging
+project defines 76 data tests; the latest staging build and test run completed
+successfully.
 
-The project is being developed incrementally, with an emphasis on maintainability, data reliability, and realistic business logic.
+**Next:** dbt Intermediate models. Marts, orchestration, deployment automation, and
+Power BI remain planned.
+
+The dbt project is in `ecommerce_ops/`. Its local profile is named `ecommerce_ops` and
+must target database `ecommerce_ops_dev`, with target schema `analytics`, where the
+`raw` sources are available. The project config assigns staging, intermediate, and marts
+models to `analytics_staging`, `analytics_intermediate`, and `analytics_marts`,
+respectively. The local profile is not committed to this repository.
 
 ## Local Development
 
@@ -92,6 +109,9 @@ uv remove package
 - [Architecture](docs/ARCHITECTURE.md)
 - [Business Processes](docs/BUSINESS_PROCESSES.md)
 - [Data Dictionary](docs/DATA_DICTIONARY.md)
+- [Raw Schema](docs/RAW_SCHEMA.md)
+- [Analytical Model](docs/ANALYTICAL_MODEL.md)
+- [KPI Catalog](docs/KPI_CATALOG.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Synthetic Data Generator](docs/SYNTHETIC_DATA_GENERATOR.md)
 

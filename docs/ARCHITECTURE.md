@@ -1,92 +1,90 @@
 
 # Architecture
 
+This document describes both the implemented baseline and the planned target
+architecture. Synthetic data generation, Python ingestion, PostgreSQL Raw storage, and
+dbt staging are implemented. Intermediate and marts models, orchestration, and
+consumption in Power BI are not yet implemented.
+
 ## 1. High-Level Architecture
 
-The platform follows a layered data architecture.
+The implemented path and planned downstream layers are:
 
 ```text
-                 SOURCE SYSTEMS
-                       |
-        +--------------+--------------+
-        |              |              |
-    E-commerce      Payments      Inventory
-        |              |              |
-        +--------------+--------------+
-                       |
-                  Logistics
-                       |
-                    Returns
-                       |
-                       v
-               PYTHON INGESTION
-                       |
-                       v
-                POSTGRESQL RAW
-                       |
-                       v
-                  DBT CORE
-                       |
-          +------------+------------+
-          |            |            |
-       STAGING     INTERMEDIATE    MARTS
-          |            |            |
-          +------------+------------+
-                       |
-                       v
-                    POWER BI
+Synthetic source data
+        |
+        v
+Python ingestion  [implemented]
+        |
+        v
+PostgreSQL raw  [implemented: 14 business tables + ingestion_batches]
+        |
+        v
+dbt staging  [implemented: 12 views]
+        |
+        v
+dbt intermediate  [next]
+        |
+        v
+dbt marts  [planned]
+        |
+        v
+Power BI  [planned]
 ```
 
-Airflow orchestrates the pipeline.
-
-Docker Compose manages the local infrastructure.
-
-GitHub Actions automates validation and CI.
+Airflow orchestration, Docker Compose infrastructure, and GitHub Actions CI are planned
+target components, not part of the current implemented pipeline.
 
 ## 2. Architectural Components
 
 ### 2.1 Synthetic Source Systems
 
-Python and Faker generate synthetic operational data.
+Python and Faker generate daily synthetic operational data.
 
 Each source system represents an independent business application with its own entities, identifiers, and status conventions.
 
 ### 2.2 Ingestion Layer
 
-Python is responsible for:
+Python ingestion currently loads generated daily batches into PostgreSQL. It:
 
 - Reading generated source data.
-- Validating input structures.
+- Validating batch manifests, file checksums, CSV structure, and input fields.
 - Loading records into PostgreSQL.
-- Tracking ingestion metadata.
-- Handling duplicates and retries.
-- Supporting incremental processing.
+- Tracking ingestion attempts in `raw.ingestion_batches`.
+- Handling retries and preventing duplicate successful loads.
+- Supporting chronological incremental batch processing.
 
-Pydantic will be used for structured validation where appropriate.
+The loader uses psycopg for database access and performs explicit input validation.
 
 ### 2.3 Storage Layer
 
-PostgreSQL is the initial data storage platform.
+PostgreSQL is the implemented data storage platform. It contains a `raw` schema with 14
+business source tables and the technical `raw.ingestion_batches` control table.
 
-The Raw layer preserves source-oriented records and ingestion metadata.
+Source tables preserve source-oriented records and ingestion metadata.
 
-The database will also contain transformed analytical models produced by dbt.
+dbt's configured target database is `ecommerce_ops_dev`. The local dbt target schema is
+`analytics`; dbt's staging, intermediate, and marts models resolve to
+`analytics_staging`, `analytics_intermediate`, and `analytics_marts`.
 
 ### 2.4 Transformation Layer
 
-dbt Core is responsible for SQL transformations.
+dbt Core 1.12.8 with dbt-postgres 1.11.0 is responsible for SQL transformations. The
+project is in `ecommerce_ops/`.
 
-The project uses three logical transformation layers:
+The target project has three logical transformation layers:
 
-- Staging: standardization and basic cleaning.
-- Intermediate: business logic and integration across sources.
-- Marts: dimensional models and analytical datasets.
+- Staging: implemented as 12 views that select and standardize source records. Source
+  definitions cover all 14 business tables; the ingestion control table is excluded.
+  Staging YAML defines 76 data tests, and the latest staging build and test run passed.
+- Intermediate: planned next; intended for integrated business logic.
+- Marts: planned; intended for dimensional and analytical datasets.
 
 ### 2.5 Orchestration Layer
 
-Apache Airflow coordinates the execution of the data pipeline.
+Apache Airflow is planned to coordinate execution of the complete data pipeline.
 
-Responsibilities include:
+Planned responsibilities include:
 
 - Scheduling
 - Task dependencies
@@ -97,20 +95,18 @@ Responsibilities include:
 
 ### 2.6 Analytics Layer
 
-Power BI connects to curated analytical datasets.
+Power BI is planned to consume curated analytical datasets after those models are built.
 
 The semantic model and measures should use consistent business definitions.
 
 ## 3. Data Flow
 
-1. Synthetic source data is generated.
-2. Python ingestion validates and loads source records.
-3. Raw records are stored in PostgreSQL.
-4. dbt transforms raw data into staging models.
-5. Intermediate models integrate business processes.
-6. Marts expose curated analytical datasets.
-7. Airflow orchestrates and monitors execution.
-8. Power BI consumes the analytical models.
+1. Synthetic source data is generated. **Implemented.**
+2. Python ingestion validates and loads source records into PostgreSQL Raw. **Implemented.**
+3. dbt transforms the raw business sources into staging views. **Implemented.**
+4. Intermediate models integrate business processes. **Planned next.**
+5. Marts expose curated analytical datasets. **Planned.**
+6. Airflow orchestration and Power BI consumption. **Planned.**
 
 ## 4. Data Modeling Principles
 
@@ -130,7 +126,9 @@ Slowly Changing Dimensions Type 2 will be implemented only where historical attr
 
 ## 5. Reliability Principles
 
-The platform should support:
+The implemented ingestion and staging layers support incremental, idempotent loading,
+batch metadata, and basic dbt data-quality tests. Broader reliability capabilities remain
+target requirements:
 
 - Incremental ingestion.
 - Idempotent processing.

@@ -1,5 +1,8 @@
 # Project Roadmap
 
+**Current position:** Stages 0–2 are complete. dbt staging in Stage 3 is complete;
+Intermediate is the next implementation step. Stages after that remain planned.
+
 ## Stage 0 — Project Design
 
 - [x] Create GitHub repository
@@ -15,7 +18,7 @@
 
 ## Stage 1 — Synthetic Data Generation
 
-- [ ] Design synthetic data generation approach
+- [x] Design synthetic data generation approach
 - [x] Apply the configurable initial baseline: 12-month history, 50,000 orders, 10,000 customers, 1,000 products, 3 warehouses, approximately 100,000 order items, and random seed 42
 - [x] Require explicit history end date and incremental target date
 - [x] Define warehouse assortments containing approximately 60% of the product catalog per warehouse
@@ -31,26 +34,27 @@
 
 ## Stage 2 — Python Ingestion and PostgreSQL
 
-- [ ] Set up PostgreSQL
-- [ ] Design Raw layer
-- [ ] Implement ingestion modules
-- [ ] Implement validation
-- [ ] Implement incremental loading
-- [ ] Ensure idempotency
-- [ ] Implement logging and error handling
-- [ ] Add ingestion tests
+- [x] Set up PostgreSQL
+- [x] Design and create the Raw layer (14 business tables plus `raw.ingestion_batches`)
+- [x] Implement Python ingestion modules
+- [x] Implement batch and input validation
+- [x] Implement incremental loading
+- [x] Ensure idempotency
+- [x] Implement logging and error handling
+- [x] Add ingestion tests
 
 ## Stage 3 — dbt and Analytical Modeling
 
-- [ ] Initialize dbt project
-- [ ] Implement staging models
-- [ ] Implement intermediate models
-- [ ] Design dimensional model
-- [ ] Define fact and dimension grains
+- [x] Initialize dbt project (dbt Core 1.12.8, dbt-postgres 1.11.0)
+- [x] Define all 14 business tables as dbt sources; exclude the technical ingestion table
+- [x] Implement 12 staging view models
+- [x] Add staging data tests (76 defined; latest staging build and test run passed)
+- [ ] Implement intermediate models — **next**
+- [x] Design dimensional model
+- [x] Define fact and dimension grains
 - [ ] Implement facts and dimensions
-- [ ] Define initial KPI catalog
+- [x] Define initial KPI catalog
 - [ ] Implement incremental models where appropriate
-- [ ] Add dbt tests
 - [ ] Generate dbt documentation
 
 ## Stage 4 — Airflow Orchestration
@@ -103,9 +107,9 @@
 
 ## Stage 9 — Portfolio and Documentation
 
-- [ ] Complete README
-- [ ] Document architecture
-- [ ] Add architecture diagrams
-- [ ] Document setup and execution
+- [x] Complete README
+- [x] Document architecture
+- [x] Add architecture diagram
+- [x] Document setup and execution
 - [ ] Add dashboard screenshots
 - [ ] Prepare project demonstration

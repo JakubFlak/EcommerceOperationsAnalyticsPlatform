@@ -76,3 +76,73 @@ models:
         description: VAT rate applicable to the product.
         data_tests:
           - not_null
+
+  - name: stg_ecommerce__order_items
+    description: Individual product lines within customer orders.
+
+    columns:
+      - name: order_item_id
+        description: Unique identifier of an order item.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        description: Identifier of the parent order.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_ecommerce__orders')
+                field: order_id
+
+      - name: product_id
+        description: Identifier of the purchased product.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_ecommerce__products')
+                field: product_id
+
+      - name: quantity
+        description: Number of units purchased.
+        data_tests:
+          - not_null
+
+  - name: stg_ecommerce__order_status_history
+    description: Historical status changes for customer orders.
+
+    columns:
+      - name: order_status_history_id
+        description: Unique identifier of a status history record.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        description: Identifier of the related order.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_ecommerce__orders')
+                field: order_id
+
+      - name: order_status
+        description: Status assigned to the order at this point in time.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - created
+                  - confirmed
+                  - processing
+                  - shipped
+                  - delivered
+
+      - name: changed_at
+        description: Timestamp when the status change occurred.
+        data_tests:
+          - not_null

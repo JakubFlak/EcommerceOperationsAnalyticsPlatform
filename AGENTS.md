@@ -19,9 +19,10 @@ Read the relevant documentation in `docs/` before implementing changes.
 - Preserve existing conventions.
 - Explain important architectural decisions.
 
-## 3. Technology Constraints
+## 3. Technology Constraints and Current Status
 
-The core stack consists of:
+The implemented baseline is Python, PostgreSQL, dbt Core, and pytest. The target platform
+also includes:
 
 - Python
 - PostgreSQL
@@ -31,6 +32,10 @@ The core stack consists of:
 - pytest
 - GitHub Actions
 - Power BI
+
+Apache Airflow, Docker Compose, GitHub Actions, and Power BI are target components, not
+currently implemented pipeline capabilities. dbt staging is implemented; Intermediate
+is the next modeling step. Keep documentation and implementation status explicit.
 
 Do not introduce Kafka, Spark, Kubernetes, LangChain, LangGraph, MCP, or vector databases unless explicitly requested.
 

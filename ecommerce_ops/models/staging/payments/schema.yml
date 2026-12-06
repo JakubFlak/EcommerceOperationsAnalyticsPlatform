@@ -1,0 +1,59 @@
+version: 2
+
+models:
+  - name: stg_payments__payments
+    description: Payment attempts associated with customer orders.
+
+    columns:
+      - name: payment_id
+        description: Unique identifier of a payment attempt.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        description: Identifier of the associated order.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_ecommerce__orders')
+                field: order_id
+
+      - name: payment_status
+        description: Current status of the payment attempt.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - succeeded
+                  - failed
+
+  - name: stg_payments__refunds
+    description: Refund operations associated with payment attempts.
+
+    columns:
+      - name: refund_id
+        description: Unique identifier of a refund.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: payment_id
+        description: Identifier of the original payment attempt.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_payments__payments')
+                field: payment_id
+
+      - name: refund_status
+        description: Current status of the refund operation.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - succeeded
