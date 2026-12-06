@@ -1,0 +1,57 @@
+
+{
+  "start_date": "2025-12-02",
+  "end_date": "2026-12-02",
+  "customer_count": 10000,
+  "product_count": 1000,
+  "warehouse_count": 3,
+  "order_count": 50000,
+  "order_item_count": 100000,
+  "incremental_orders_per_day": null,
+  "incremental_customers_per_day": null,
+  "seed": 42,
+  "product_subcategory_to_vat_rate": {
+    "Home Ovens": "23.00",
+    "Professional Ovens": "23.00",
+    "Dough Mixers": "23.00",
+    "Kitchen Equipment": "23.00",
+    "Flour": "5.00",
+    "Yeast": "8.00",
+    "Semolina": "5.00",
+    "Dough Ingredients": "8.00",
+    "Mozzarella": "5.00",
+    "Fior di Latte": "5.00",
+    "Other Cheese": "8.00",
+    "Tomatoes": "5.00",
+    "Salami & Meat": "8.00",
+    "Olives": "5.00",
+    "Oils & Sauces": "8.00",
+    "Spices": "8.00",
+    "Pizza Peels": "23.00",
+    "Cutters & Scrapers": "23.00",
+    "Baking Stones & Trays": "23.00",
+    "Dough Boxes": "23.00",
+    "Food Containers": "23.00",
+    "Packaging": "0.00"
+  },
+  "shipping_vat_rate": "23.00",
+  "output_dir": "data/synthetic_dev",
+  "anomalies": {
+    "enabled": [
+      "failed_payment_attempts",
+      "delayed_shipments",
+      "late_arriving_updates",
+      "duplicate_events",
+      "partial_returns",
+      "reservation_inconsistencies"
+    ],
+    "rates": {
+      "failed_payment_attempts": "0.03",
+      "delayed_shipments": "0.08",
+      "late_arriving_updates": "0.02",
+      "duplicate_events": "0.005",
+      "partial_returns": "0.30",
+      "reservation_inconsistencies": "0.005"
+    }
+  }
+}

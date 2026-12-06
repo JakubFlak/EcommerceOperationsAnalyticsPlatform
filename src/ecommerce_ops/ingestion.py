@@ -439,6 +439,27 @@ def _insert_statement(entity: str, upsert: bool) -> sql.Composed:
     return statement
 
 
+def _payloads_equal(
+    stored_payload: tuple[Any, ...], expected_payload: tuple[Any, ...]
+) -> bool:
+    if len(stored_payload) != len(expected_payload):
+        return False
+
+    for stored_value, expected_value in zip(stored_payload, expected_payload):
+        if isinstance(stored_value, datetime) and isinstance(expected_value, datetime):
+            stored_offset = stored_value.utcoffset()
+            expected_offset = expected_value.utcoffset()
+            if stored_offset is not None and expected_offset is not None:
+                if stored_value.astimezone(timezone.utc) != expected_value.astimezone(
+                    timezone.utc
+                ):
+                    return False
+                continue
+        if stored_value != expected_value:
+            return False
+    return True
+
+
 def _load_entity(
     connection: psycopg.Connection[Any],
     entity: str,
@@ -484,7 +505,9 @@ def _load_entity(
         source_id = row[primary_key]
         stored_payload = stored_rows.get(source_id)
         expected_payload = tuple(row[column] for column in columns[1:])
-        if stored_payload is None or stored_rows[source_id] != expected_payload:
+        if stored_payload is None or not _payloads_equal(
+            stored_payload, expected_payload
+        ):
             raise BatchConflictError(
                 f"Conflicting payload for {entity}.{primary_key}={source_id}"
             )

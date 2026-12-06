@@ -4,14 +4,21 @@ import csv
 import hashlib
 import io
 import json
-from datetime import date, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from ecommerce_ops.ingestion import BatchValidationError, preflight_batch
+import ecommerce_ops.ingestion as ingestion
+from ecommerce_ops.ingestion import (
+    BatchConflictError,
+    BatchValidationError,
+    preflight_batch,
+)
 from ecommerce_ops.synthetic_data.config import PRODUCT_SUBCATEGORIES, GeneratorConfig
 from ecommerce_ops.synthetic_data.generator import SyntheticDataGenerator
 from ecommerce_ops.synthetic_data.output import ENTITY_COLUMNS
@@ -90,6 +97,31 @@ def _write_csv_bytes(batch_dir: Path, entity: str, contents: bytes) -> None:
     _write_manifest(batch_dir, manifest)
 
 
+def _load_order_status_history_with_stored_timestamp(
+    stored_timestamp: datetime,
+) -> None:
+    history_id = 219147
+    expected_timestamp = datetime(2026, 10, 25, 0, 24, tzinfo=timezone.utc)
+    row = {
+        "order_status_history_id": history_id,
+        "order_id": 44096,
+        "order_status": "delivered",
+        "changed_at": expected_timestamp,
+    }
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [
+        (history_id, row["order_id"], row["order_status"], stored_timestamp)
+    ]
+
+    ingestion._load_entity(
+        connection,
+        "order_status_history",
+        [row],
+        ingestion_batch_id=1,
+        ingested_at=expected_timestamp,
+    )
+
+
 def test_preflight_parses_a_small_generated_batch(generated_batch: Path) -> None:
     batch = preflight_batch(generated_batch)
 
@@ -99,6 +131,36 @@ def test_preflight_parses_a_small_generated_batch(generated_batch: Path) -> None
     assert isinstance(batch.rows["products"][0]["unit_price_net"], Decimal)
     assert isinstance(batch.rows["products"][0]["is_active"], bool)
     assert batch.rows["orders"][0]["created_at"].tzinfo == timezone.utc
+
+
+def test_append_only_comparison_accepts_ambiguous_warsaw_timestamp_fold_0() -> None:
+    stored_timestamp = datetime(
+        2026, 10, 25, 2, 24, tzinfo=ZoneInfo("Europe/Warsaw"), fold=0
+    )
+
+    _load_order_status_history_with_stored_timestamp(stored_timestamp)
+
+
+def test_append_only_comparison_rejects_ambiguous_warsaw_timestamp_fold_1() -> None:
+    stored_timestamp = datetime(
+        2026, 10, 25, 2, 24, tzinfo=ZoneInfo("Europe/Warsaw"), fold=1
+    )
+
+    with pytest.raises(
+        BatchConflictError,
+        match="Conflicting payload for order_status_history.order_status_history_id=219147",
+    ):
+        _load_order_status_history_with_stored_timestamp(stored_timestamp)
+
+
+def test_append_only_comparison_rejects_a_different_timestamp() -> None:
+    stored_timestamp = datetime(2026, 10, 25, 1, 24, tzinfo=timezone.utc)
+
+    with pytest.raises(
+        BatchConflictError,
+        match="Conflicting payload for order_status_history.order_status_history_id=219147",
+    ):
+        _load_order_status_history_with_stored_timestamp(stored_timestamp)
 
 
 def test_preflight_rejects_invalid_boolean_before_database_access(
