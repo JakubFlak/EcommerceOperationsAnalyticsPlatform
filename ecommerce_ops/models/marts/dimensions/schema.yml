@@ -1,0 +1,166 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: >
+      Calendar dimension covering dates from 2025 to 2027.
+      Provides calendar attributes for analytical reporting.
+
+    columns:
+      - name: date_key
+        description: Surrogate-friendly integer date key in YYYYMMDD format.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: date_day
+        description: Calendar date.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: year
+        data_tests:
+          - not_null
+
+      - name: month
+        data_tests:
+          - not_null
+
+      - name: day_of_week
+        data_tests:
+          - not_null
+
+      - name: is_weekend
+        data_tests:
+          - not_null
+  
+  - name: dim_customer
+    description: >
+      Customer dimension containing the current profile
+      of individual and business customers.
+
+    columns:
+      - name: customer_key
+        description: Warehouse customer key.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: customer_id
+        description: Original customer identifier from the source system.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: customer_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['individual', 'business']
+
+      - name: created_at
+        data_tests:
+          - not_null
+
+  - name: dim_product
+    description: >
+      Product dimension containing the current product catalog,
+      including categories, brands and current pricing information.
+
+    columns:
+      - name: product_key
+        description: Warehouse product key.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: product_id
+        description: Original product identifier from the source system.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: sku
+        data_tests:
+          - unique
+          - not_null
+
+      - name: product_name
+        data_tests:
+          - not_null
+
+      - name: category
+        data_tests:
+          - not_null
+
+      - name: brand
+        data_tests:
+          - not_null
+
+      - name: unit_price_net
+        data_tests:
+          - not_null
+
+      - name: vat_rate
+        data_tests:
+          - not_null
+
+      - name: is_active
+        data_tests:
+          - not_null
+
+
+  - name: dim_warehouse
+    description: >
+      Warehouse dimension containing the current state
+      and location of company warehouses.
+
+    columns:
+      - name: warehouse_key
+        description: Warehouse key used in analytical models.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: warehouse_id
+        description: Original warehouse identifier.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: warehouse_name
+        data_tests:
+          - not_null
+
+      - name: city
+        data_tests:
+          - not_null
+
+      - name: is_active
+        data_tests:
+          - not_null
+
+      - name: created_at
+        data_tests:
+          - not_null
+
+
+  - name: dim_carrier
+    description: >
+      Carrier dimension containing distinct shipping providers
+      used by the company.
+
+    columns:
+      - name: carrier_key
+        description: Generated warehouse identifier for a carrier.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: carrier_name
+        description: Shipping provider name.
+        data_tests:
+          - unique
+          - not_null

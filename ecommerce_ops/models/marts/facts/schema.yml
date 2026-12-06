@@ -1,0 +1,288 @@
+version: 2
+
+models:
+  - name: fct_order_items
+    description: >
+      Order item-level fact table containing transactional quantities
+      and financial measures at the order item grain.
+
+    columns:
+      - name: order_item_id
+        description: Unique identifier of the order item.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        description: Degenerate dimension identifying the parent order.
+        data_tests:
+          - not_null
+
+      - name: date_key
+        description: Order creation date key in YYYYMMDD format.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: customer_key
+        description: Customer dimension key. Null for guest orders.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+
+      - name: product_key
+        description: Product dimension key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+
+      - name: quantity
+        data_tests:
+          - not_null
+
+      - name: line_net_amount
+        data_tests:
+          - not_null
+
+      - name: line_vat_amount
+        data_tests:
+          - not_null
+
+      - name: line_gross_amount
+        data_tests:
+          - not_null
+
+  - name: fct_orders
+    description: >
+      Order-level fact table combining order values,
+      shipping charges and aggregated payment information.
+
+    columns:
+      - name: order_id
+        data_tests:
+          - unique
+          - not_null
+
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: customer_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+
+      - name: order_gross_amount
+        data_tests:
+          - not_null
+
+      - name: net_paid_amount
+        data_tests:
+          - not_null
+
+  - name: fct_shipments
+    description: >
+      Shipment-level fact table containing delivery dates,
+      carrier and warehouse dimensions, and delivery performance metrics.
+
+    columns:
+      - name: shipment_id
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        data_tests:
+          - unique
+          - not_null
+
+      - name: warehouse_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_warehouse')
+                field: warehouse_key
+
+      - name: carrier_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_carrier')
+                field: carrier_key
+
+      - name: shipped_date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: promised_delivery_date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: delivered_date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+  - name: fct_payments
+    description: >
+      Payment-level fact table containing individual payment attempts,
+      including failed attempts and successful payments.
+
+    columns:
+      - name: payment_id
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        data_tests:
+          - not_null
+
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+      - name: amount_gross
+        data_tests:
+          - not_null
+
+      - name: payment_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['succeeded', 'failed']
+
+      - name: payment_method
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['card', 'bank_transfer', 'blik']
+
+      - name: is_successful
+        data_tests:
+          - not_null
+
+
+  - name: fct_refunds
+    description: >
+      Refund-level fact table containing individual refund operations
+      linked to their original payment attempts and orders.
+    columns:
+      - name: refund_id
+        data_tests:
+          - unique
+          - not_null
+      - name: payment_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_payments')
+                field: payment_id
+      - name: order_id
+        data_tests:
+          - not_null
+      - name: return_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_returns__returns')
+                field: return_id
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: amount_gross
+        data_tests:
+          - not_null
+      - name: refund_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['succeeded']
+
+
+  - name: fct_inventory_movements
+    description: >
+      Inventory movement fact table containing one row per stock movement,
+      with signed quantity changes and references to the source business event.
+    columns:
+      - name: movement_id
+        data_tests:
+          - unique
+          - not_null
+      - name: warehouse_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_warehouse')
+                field: warehouse_key
+      - name: product_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: movement_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['inbound', 'outbound']
+      - name: reference_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - opening_stock
+                  - return
+                  - scheduled_replenishment
+                  - order
+      - name: quantity_change
+        data_tests:
+          - not_null
