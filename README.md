@@ -56,6 +56,36 @@ Docker Compose provides a reproducible local environment, while GitHub Actions a
 
 The project is being developed incrementally, with an emphasis on maintainability, data reliability, and realistic business logic.
 
+## Local Development
+
+Use Python 3.12 and `uv` from the repository root. Set up the Python version and
+project environment with:
+
+```powershell
+uv python install 3.12
+uv sync
+```
+
+Run Python commands and tests through `uv`:
+
+```powershell
+uv run python -m ecommerce_ops.synthetic_data
+
+$env:PYTHONPATH = "src"
+uv run pytest
+```
+
+PostgreSQL integration tests require `TEST_DATABASE_URL` to point to a dedicated test
+database. They are skipped when it is not configured.
+
+Manage dependencies in `pyproject.toml` with `uv`:
+
+```powershell
+uv add "package>=1,<2"
+uv add --dev "pytest>=8,<9"
+uv remove package
+```
+
 ## Documentation
 
 - [Project Specification](docs/PROJECT_SPECIFICATION.md)

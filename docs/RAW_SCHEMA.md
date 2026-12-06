@@ -68,7 +68,8 @@ documented for corrections.
 
 ## Loading generated batches
 
-Install the Python dependencies with `python -m pip install -r requirements.txt`.
+Set up the uv-managed Python environment as described in the
+[README development instructions](../README.md#local-development).
 Create an empty PostgreSQL database and apply the migration above. Set `DATABASE_URL`
 to a psycopg 3 connection string for that database; do not commit credentials.
 
@@ -77,7 +78,7 @@ Generate batches with the synthetic-data generator, then ingest them oldest firs
 ```powershell
 $env:DATABASE_URL = "postgresql://user:password@localhost:5432/ecommerce_ops"
 $env:PYTHONPATH = "src"
-python -m ecommerce_ops.ingestion --batch-date 2026-01-01 --output-dir data/synthetic
+uv run python -m ecommerce_ops.ingestion --batch-date 2026-01-01 --output-dir data/synthetic
 ```
 
 The command reads only `batches\<date>\`; `state.json` is not an ingestion input.
@@ -107,6 +108,13 @@ Do not mark an attempt failed until confirming the loader is no longer active; s
 rows and the success status are committed atomically.
 
 The PostgreSQL integration tests require a dedicated database whose name ends with
-`_test`, with the same migration applied. Set `TEST_DATABASE_URL` to that database and
-run `python -m pytest -q tests/test_ingestion_postgres.py`. The tests truncate Raw tables
-between cases and skip explicitly when `TEST_DATABASE_URL` is unset.
+`_test`, with the same migration applied. Set `TEST_DATABASE_URL` to that database,
+then run:
+
+```powershell
+$env:PYTHONPATH = "src"
+uv run pytest -q tests/test_ingestion_postgres.py
+```
+
+The tests truncate Raw tables between cases and skip explicitly when
+`TEST_DATABASE_URL` is unset.

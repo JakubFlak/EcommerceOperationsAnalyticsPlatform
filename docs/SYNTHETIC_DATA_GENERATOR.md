@@ -7,11 +7,8 @@ nullable cells use `\N`. Batch manifests include row counts and SHA-256 checksum
 
 ## Configuration
 
-Install the approved Python dependencies:
-
-```powershell
-python -m pip install -r requirements.txt
-```
+Set up the uv-managed Python environment as described in the
+[README development instructions](../README.md#local-development).
 
 Create a JSON configuration with explicit history dates and a VAT mapping for every
 supported product subcategory. The six top-level PizzaLab categories are fixed by the
@@ -174,7 +171,7 @@ From the repository root in PowerShell, after saving a completed configuration a
 
 ```powershell
 $env:PYTHONPATH = "src"
-python -m ecommerce_ops.synthetic_data `
+uv run python -m ecommerce_ops.synthetic_data `
   --config config/synthetic_data.json `
   --target-date 2026-12-02 `
   --verbose
