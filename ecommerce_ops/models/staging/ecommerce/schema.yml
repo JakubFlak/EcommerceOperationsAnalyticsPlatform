@@ -1,0 +1,78 @@
+version: 2
+
+models:
+  - name: stg_ecommerce__orders
+    description: Cleaned representation of raw e-commerce orders.
+
+    columns:
+      - name: order_id
+        description: Unique identifier of an order.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: customer_id
+        description: Customer identifier. Null for guest checkout.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_ecommerce__customers')
+                field: customer_id
+
+      - name: order_status
+        description: Current order status.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - confirmed
+                  - processing
+                  - shipped
+                  - delivered
+
+  - name: stg_ecommerce__customers
+    description: Cleaned representation of raw e-commerce customers.
+
+    columns:
+      - name: customer_id
+        description: Unique identifier of a customer.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: customer_type
+        description: Customer classification.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - individual
+                  - business
+
+  - name: stg_ecommerce__products
+    description: Cleaned representation of the product catalog.
+
+    columns:
+      - name: product_id
+        description: Unique identifier of a product.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: sku
+        description: Unique stock keeping unit.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: unit_price_net
+        description: Product net unit price in PLN.
+        data_tests:
+          - not_null
+
+      - name: vat_rate
+        description: VAT rate applicable to the product.
+        data_tests:
+          - not_null

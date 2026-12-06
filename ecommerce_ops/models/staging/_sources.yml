@@ -1,0 +1,26 @@
+version: 2
+
+sources:
+  - name: ecommerce
+    description: Raw source data from the synthetic e-commerce operational systems.
+    schema: raw
+
+    tables:
+      - name: customers
+      - name: products
+      - name: orders
+      - name: order_items
+      - name: order_status_history
+
+      - name: payments
+      - name: refunds
+
+      - name: warehouses
+      - name: inventory_movements
+      - name: inventory_reservations
+
+      - name: shipments
+      - name: shipment_events
+
+      - name: returns
+      - name: return_items
