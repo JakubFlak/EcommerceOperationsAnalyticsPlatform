@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: int_ecommerce__order_items
+    description: >
+      Order item-level financial calculations, including net,
+      VAT and gross amounts after discounts.
+
+    columns:
+      - name: order_item_id
+        description: Unique identifier of an order item.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: order_id
+        description: Identifier of the parent order.
+        data_tests:
+          - not_null
+
+      - name: product_id
+        description: Identifier of the purchased product.
+        data_tests:
+          - not_null
+
+      - name: line_net_amount
+        description: Net line value after discount.
+        data_tests:
+          - not_null
+
+      - name: line_vat_amount
+        description: VAT amount calculated on the discounted net value.
+        data_tests:
+          - not_null
+
+      - name: line_gross_amount
+        description: Gross line value after discount.
+        data_tests:
+          - not_null

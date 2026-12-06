@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: int_logistics__shipment_performance
+    description: >
+      Shipment-level delivery performance metrics,
+      including delivery duration and on-time delivery status.
+
+    columns:
+      - name: shipment_id
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        data_tests:
+          - unique
+          - not_null
+      - name: delivery_duration_hours
+        description: Time between shipment dispatch and delivery, in hours.
+      - name: is_delivered_on_time
+        description: Whether the shipment was delivered by the promised date.
+      - name: delay_hours
+        description: Number of hours delivered after the promised delivery time.

@@ -1,0 +1,28 @@
+version: 2
+
+models:
+  - name: int_inventory__stock_position
+    description: >
+      Current physical, reserved and available stock quantities
+      for each product and warehouse.
+
+    columns:
+      - name: warehouse_id
+        data_tests:
+          - not_null
+
+      - name: product_id
+        data_tests:
+          - not_null
+
+      - name: on_hand_quantity
+        data_tests:
+          - not_null
+
+      - name: reserved_quantity
+        data_tests:
+          - not_null
+
+      - name: available_quantity
+        data_tests:
+          - not_null

@@ -1,0 +1,38 @@
+version: 2
+
+models:
+  - name: int_payments__order_payment_summary
+    description: >
+      Order-level summary of successful payments, payment attempts
+      and successful refunds.
+
+    columns:
+      - name: order_id
+        description: Identifier of the order.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: payment_attempt_count
+        data_tests:
+          - not_null
+
+      - name: successful_payment_count
+        data_tests:
+          - not_null
+
+      - name: successful_payment_amount
+        data_tests:
+          - not_null
+
+      - name: successful_refund_amount
+        data_tests:
+          - not_null
+
+      - name: net_paid_amount
+        data_tests:
+          - not_null
+
+      - name: has_successful_payment
+        data_tests:
+          - not_null
