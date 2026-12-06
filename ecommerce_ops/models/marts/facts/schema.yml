@@ -3,8 +3,8 @@ version: 2
 models:
   - name: fct_order_items
     description: >
-      Order item-level fact table containing transactional quantities
-      and financial measures at the order item grain.
+      One row per purchased order-item line. Quantities and financial measures
+      use the purchase-time price, VAT rate, and line discount; shipping is excluded.
 
     columns:
       - name: order_item_id
@@ -49,21 +49,24 @@ models:
           - not_null
 
       - name: line_net_amount
+        description: Net line value after the line-level discount, in PLN.
         data_tests:
           - not_null
 
       - name: line_vat_amount
+        description: VAT on the discounted net line value, in PLN.
         data_tests:
           - not_null
 
       - name: line_gross_amount
+        description: Net line value plus line VAT, in PLN.
         data_tests:
           - not_null
 
   - name: fct_orders
     description: >
-      Order-level fact table combining order values,
-      shipping charges and aggregated payment information.
+      One row per order, including cancelled orders. Contains order-level
+      merchandise and shipping totals plus payment/refund summaries.
 
     columns:
       - name: order_id
@@ -87,17 +90,19 @@ models:
                 field: customer_key
 
       - name: order_gross_amount
+        description: Discounted gross merchandise value plus gross shipping fee, in PLN.
         data_tests:
           - not_null
 
       - name: net_paid_amount
+        description: Successful gross payments less successful gross refunds, in PLN.
         data_tests:
           - not_null
 
   - name: fct_shipments
     description: >
-      Shipment-level fact table containing delivery dates,
-      carrier and warehouse dimensions, and delivery performance metrics.
+      One row per shipment, with delivery dates, carrier and warehouse keys,
+      and delivery performance metrics.
 
     columns:
       - name: shipment_id
@@ -134,8 +139,8 @@ models:
                 field: date_key
 
       - name: promised_delivery_date_key
+        description: Date key for the original delivery promise; null when no promise timestamp is available.
         data_tests:
-          - not_null
           - relationships:
               arguments:
                 to: ref('dim_date')
@@ -148,10 +153,31 @@ models:
                 to: ref('dim_date')
                 field: date_key
 
+      - name: shipment_status
+        description: Current shipment lifecycle status.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - created
+                  - label_created
+                  - in_transit
+                  - out_for_delivery
+                  - delivered
+                  - delivery_failed
+                  - returned_to_sender
+                  - cancelled
+
+      - name: is_delivered_on_time
+        description: True when confirmed delivery is no later than the original promise; null if either timestamp is missing.
+
+      - name: delay_hours
+        description: Hours delivered after the promised timestamp, or null if delivery/promise is unavailable.
+
   - name: fct_payments
     description: >
-      Payment-level fact table containing individual payment attempts,
-      including failed attempts and successful payments.
+      One row per payment attempt, including pending, successful, failed,
+      and cancelled attempts.
 
     columns:
       - name: payment_id
@@ -172,6 +198,7 @@ models:
                 field: date_key
 
       - name: amount_gross
+        description: Gross PLN amount attempted for this payment.
         data_tests:
           - not_null
 
@@ -180,7 +207,7 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ['succeeded', 'failed']
+                values: ['pending', 'succeeded', 'failed', 'cancelled']
 
       - name: payment_method
         data_tests:
@@ -190,14 +217,15 @@ models:
                 values: ['card', 'bank_transfer', 'blik']
 
       - name: is_successful
+        description: True only when the payment attempt has succeeded.
         data_tests:
           - not_null
 
 
   - name: fct_refunds
     description: >
-      Refund-level fact table containing individual refund operations
-      linked to their original payment attempts and orders.
+      One row per refund request, including pending and unsuccessful requests.
+      Successful refund value must be measured only from succeeded rows.
     columns:
       - name: refund_id
         data_tests:
@@ -217,7 +245,7 @@ models:
         data_tests:
           - relationships:
               arguments:
-                to: ref('stg_returns__returns')
+                to: source('ecommerce', 'returns')
                 field: return_id
       - name: date_key
         data_tests:
@@ -227,6 +255,7 @@ models:
                 to: ref('dim_date')
                 field: date_key
       - name: amount_gross
+        description: Gross PLN amount requested for this refund operation.
         data_tests:
           - not_null
       - name: refund_status
@@ -234,13 +263,13 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ['succeeded']
+                values: ['pending', 'succeeded', 'failed', 'cancelled']
 
 
   - name: fct_inventory_movements
     description: >
-      Inventory movement fact table containing one row per stock movement,
-      with signed quantity changes and references to the source business event.
+      One row per physical stock movement. Quantity changes are signed deltas;
+      reservations are not included in this fact.
     columns:
       - name: movement_id
         data_tests:
@@ -272,7 +301,7 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ['inbound', 'outbound']
+                values: ['inbound', 'outbound', 'adjustment']
       - name: reference_type
         data_tests:
           - not_null
@@ -284,5 +313,6 @@ models:
                   - scheduled_replenishment
                   - order
       - name: quantity_change
+        description: Signed change in physical on-hand units; positive adds stock and negative removes it.
         data_tests:
           - not_null

@@ -27,8 +27,10 @@ models:
           - accepted_values:
               arguments:
                 values:
+                  - pending
                   - succeeded
                   - failed
+                  - cancelled
 
   - name: stg_payments__refunds
     description: Refund operations associated with payment attempts.
@@ -56,4 +58,7 @@ models:
           - accepted_values:
               arguments:
                 values:
+                  - pending
                   - succeeded
+                  - failed
+                  - cancelled

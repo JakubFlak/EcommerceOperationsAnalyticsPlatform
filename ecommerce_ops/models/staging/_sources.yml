@@ -7,20 +7,33 @@ sources:
 
     tables:
       - name: customers
+        description: Customer master records; guest orders use a null customer_id on orders.
       - name: products
+        description: Product catalog records with current prices and VAT rates.
       - name: orders
+        description: Order headers with current status, customer reference, and shipping charges.
       - name: order_items
+        description: Purchased product lines with quantity, purchase-time price, VAT, and discount.
       - name: order_status_history
+        description: Append-only order status transitions.
 
       - name: payments
+        description: Payment attempts and their current processing outcomes.
       - name: refunds
+        description: Refund requests linked to payment attempts and optionally to returns.
 
       - name: warehouses
+        description: Warehouse master records.
       - name: inventory_movements
+        description: Signed physical stock movements by product and warehouse.
       - name: inventory_reservations
+        description: Current reservation quantities and statuses by order, product, and warehouse.
 
       - name: shipments
+        description: Current shipment state and promised, dispatch, and delivery timestamps.
       - name: shipment_events
-
+        description: Append-only shipment tracking events.
       - name: returns
+        description: Customer return requests and their current lifecycle status.
       - name: return_items
+        description: Returned quantities and inspection details by original order-item line.

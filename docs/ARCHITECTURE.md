@@ -1,14 +1,14 @@
 
 # Architecture
 
-This document describes both the implemented baseline and the planned target
-architecture. Synthetic data generation, Python ingestion, PostgreSQL Raw storage, and
-dbt staging are implemented. Intermediate and marts models, orchestration, and
-consumption in Power BI are not yet implemented.
+This document describes the implemented baseline and planned target architecture.
+Synthetic data generation, Python ingestion, PostgreSQL Raw storage, and all three dbt
+modeling layers are implemented. Orchestration and Power BI consumption are not yet
+implemented.
 
 ## 1. High-Level Architecture
 
-The implemented path and planned downstream layers are:
+The implemented path and planned operational/consumption components are:
 
 ```text
 Synthetic source data
@@ -23,17 +23,20 @@ PostgreSQL raw  [implemented: 14 business tables + ingestion_batches]
 dbt staging  [implemented: 12 views]
         |
         v
-dbt intermediate  [next]
+dbt intermediate  [implemented: 4 views]
         |
         v
-dbt marts  [planned]
+dbt marts  [implemented: 5 dimensions + 6 facts]
         |
         v
 Power BI  [planned]
 ```
 
-Airflow orchestration, Docker Compose infrastructure, and GitHub Actions CI are planned
-target components, not part of the current implemented pipeline.
+The dbt project declares 14 raw business sources, builds 12 staging views, 4
+intermediate views, and 11 mart tables. The two returns sources are declared but are
+not currently staged or represented by a returns fact; return-rate and returned-product
+analysis are therefore outside the implemented marts. Airflow orchestration, Docker
+Compose infrastructure, GitHub Actions CI, and Power BI are planned target components.
 
 ## 2. Architectural Components
 
@@ -74,11 +77,14 @@ project is in `ecommerce_ops/`.
 
 The target project has three logical transformation layers:
 
-- Staging: implemented as 12 views that select and standardize source records. Source
-  definitions cover all 14 business tables; the ingestion control table is excluded.
-  Staging YAML defines 76 data tests, and the latest staging build and test run passed.
-- Intermediate: planned next; intended for integrated business logic.
-- Marts: planned; intended for dimensional and analytical datasets.
+- Staging: 12 views select and standardize raw records. All 14 business tables have
+  source definitions; the ingestion control table is excluded. Returns and return
+  items remain source-only because the implemented marts do not model return analysis.
+- Intermediate: 4 views contain order-item financial calculations, current inventory
+  position, shipment performance, and order-level payment/refund summaries.
+- Marts: 5 dimensions and 6 facts are materialized as tables. Dimensions cover date,
+  customer, product, warehouse, and carrier. Facts cover orders, order items, payments,
+  refunds, inventory movements, and shipments.
 
 ### 2.5 Orchestration Layer
 
@@ -95,7 +101,7 @@ Planned responsibilities include:
 
 ### 2.6 Analytics Layer
 
-Power BI is planned to consume curated analytical datasets after those models are built.
+Power BI is planned to consume the implemented curated analytical datasets.
 
 The semantic model and measures should use consistent business definitions.
 
@@ -104,13 +110,13 @@ The semantic model and measures should use consistent business definitions.
 1. Synthetic source data is generated. **Implemented.**
 2. Python ingestion validates and loads source records into PostgreSQL Raw. **Implemented.**
 3. dbt transforms the raw business sources into staging views. **Implemented.**
-4. Intermediate models integrate business processes. **Planned next.**
-5. Marts expose curated analytical datasets. **Planned.**
+4. Intermediate models integrate business processes. **Implemented.**
+5. Marts expose curated analytical datasets. **Implemented.**
 6. Airflow orchestration and Power BI consumption. **Planned.**
 
 ## 4. Data Modeling Principles
 
-The analytical layer will follow dimensional modeling principles.
+The analytical layer follows dimensional modeling principles.
 
 Every fact table must have:
 
@@ -126,18 +132,10 @@ Slowly Changing Dimensions Type 2 will be implemented only where historical attr
 
 ## 5. Reliability Principles
 
-The implemented ingestion and staging layers support incremental, idempotent loading,
-batch metadata, and basic dbt data-quality tests. Broader reliability capabilities remain
-target requirements:
-
-- Incremental ingestion.
-- Idempotent processing.
-- Explicit ingestion timestamps.
-- Source identifiers.
-- Duplicate detection.
-- Data quality tests.
-- Pipeline logging.
-- Recovery and reprocessing.
+The implemented ingestion layer supports incremental, idempotent loading and batch
+metadata. dbt includes key, relationship, status-domain, and selected business-rule
+tests. Scheduled orchestration, centralized end-to-end monitoring and alerting, and
+automated backfill coordination remain target requirements.
 
 ## 6. Security
 

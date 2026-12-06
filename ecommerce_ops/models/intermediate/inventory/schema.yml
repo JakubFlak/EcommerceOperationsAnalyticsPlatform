@@ -16,13 +16,16 @@ models:
           - not_null
 
       - name: on_hand_quantity
+        description: Current physical stock, summed from signed inventory movements.
         data_tests:
           - not_null
 
       - name: reserved_quantity
+        description: Current quantity reserved by active reservations.
         data_tests:
           - not_null
 
       - name: available_quantity
+        description: Current physical stock less current active reservations.
         data_tests:
           - not_null

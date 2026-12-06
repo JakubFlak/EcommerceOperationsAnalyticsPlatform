@@ -30,6 +30,17 @@ models:
       - name: shipment_status
         data_tests:
           - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - created
+                  - label_created
+                  - in_transit
+                  - out_for_delivery
+                  - delivered
+                  - delivery_failed
+                  - returned_to_sender
+                  - cancelled
 
   - name: stg_logistics__shipment_events
     description: Append-only history of shipment tracking events.

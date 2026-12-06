@@ -26,10 +26,12 @@ models:
           - accepted_values:
               arguments:
                 values:
+                  - created
                   - confirmed
                   - processing
                   - shipped
                   - delivered
+                  - cancelled
 
   - name: stg_ecommerce__customers
     description: Cleaned representation of raw e-commerce customers.
@@ -141,6 +143,7 @@ models:
                   - processing
                   - shipped
                   - delivered
+                  - cancelled
 
       - name: changed_at
         description: Timestamp when the status change occurred.

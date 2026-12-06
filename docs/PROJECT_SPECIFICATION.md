@@ -201,7 +201,7 @@ requirements below describe the target platform and are not claims of completed 
 |---|---|---|
 | Data generation | Daily synthetic batches across the five domains | Further generator changes as needed |
 | Ingestion and storage | Python incremental/idempotent ingestion; PostgreSQL `raw` schema with 14 business tables and `raw.ingestion_batches` | Broader orchestration and operational monitoring |
-| dbt | dbt Core 1.12.8 and dbt-postgres 1.11.0; 14 business sources; 12 staging views; 76 staging data tests (latest build and test run passed) | Intermediate models next, then marts and dimensional models |
+| dbt | dbt Core 1.12.8 and dbt-postgres 1.11.0; 14 business sources; 12 staging views; 4 intermediate views; 5 dimensions; 6 facts | Expand analytical coverage only where required; returns analysis is not currently modeled |
 | Orchestration and BI | — | Airflow and Power BI |
 | Local environment and CI | — | Docker Compose and GitHub Actions |
 
@@ -220,14 +220,17 @@ The Raw layer preserves source-oriented data and ingestion metadata.
 
 ### Data Transformation
 
-The target dbt transformation architecture comprises:
+The implemented dbt transformation architecture comprises:
 
-- Staging
-- Intermediate
-- Marts
+- 12 staging views
+- 4 intermediate views
+- 11 mart tables: 5 dimensions and 6 facts
 
-The planned final models should follow dimensional modeling principles and have clearly
-defined grains. Staging is implemented; Intermediate is next.
+The staging and intermediate layers are views; marts are tables. Sources and models
+have dbt documentation and tests for key integrity, relationships, status domains, and
+selected financial and inventory rules. The two Returns source tables are not currently
+represented by a staging model or mart, so return-rate and returned-product analytics
+remain out of scope pending a modeling decision.
 
 ### Orchestration
 
@@ -236,8 +239,8 @@ scheduling, and backfills.
 
 ### Data Quality
 
-pytest validates Python behavior. dbt staging data tests are implemented; further
-cross-model and business-rule tests remain planned.
+pytest validates Python behavior. dbt tests cover keys, important source relationships,
+status domains, and selected cross-model financial and inventory invariants.
 
 ### Business Intelligence
 

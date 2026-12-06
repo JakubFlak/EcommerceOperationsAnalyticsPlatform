@@ -87,4 +87,6 @@ models:
               arguments:
                 values:
                   - active
+                  - released
                   - fulfilled
+                  - cancelled

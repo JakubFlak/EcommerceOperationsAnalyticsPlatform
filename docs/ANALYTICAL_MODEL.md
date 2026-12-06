@@ -4,6 +4,12 @@
 
 This document proposes the initial dimensional model for PostgreSQL, transformed with dbt Core and consumed by Power BI. It uses the source entities and rules in [DATA_DICTIONARY.md](./DATA_DICTIONARY.md), [BUSINESS_PROCESSES.md](./BUSINESS_PROCESSES.md), and [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md). Existing source rules are preserved.
 
+The current dbt implementation has 5 dimensions and 6 facts. The proposed `fct_returns`
+is not implemented; return-rate and returned-product analysis remain unsupported.
+Conversely, the current marts include `dim_carrier`, while this proposal retains carrier
+as a shipment attribute. Treat the tables below as design intent, not an as-built
+contract; the model YAML files describe the current dbt relations.
+
 The model is deliberately small and uses separate facts for business processes with different grains:
 
 - Declare one precise grain per fact and keep measures additive only at that grain.

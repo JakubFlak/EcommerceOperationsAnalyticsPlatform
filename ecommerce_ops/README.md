@@ -1,15 +1,31 @@
-Welcome to your new dbt project!
+# dbt project
 
-### Using the starter project
+This dbt Core project transforms PostgreSQL `raw` sources through three layers:
 
-Try running the following commands:
-- dbt run
-- dbt test
+| Layer | Models | Materialization | Purpose |
+|---|---:|---|---|
+| Staging | 12 | Views | Select and standardize source records |
+| Intermediate | 4 | Views | Integrate business calculations and process summaries |
+| Marts | 11 | Tables | Expose 5 dimensions and 6 analytical facts |
 
+The project declares all 14 business tables in `raw` as sources. The returns and
+return-items sources are not currently staged or modeled as a returns fact; return-rate
+and returned-product analysis is not available in the marts.
 
-### Resources:
-- Learn more about dbt [in the docs](https://docs.getdbt.com/docs/introduction)
-- Check out [Discourse](https://discourse.getdbt.com/) for commonly asked questions and answers
-- Join the [chat](https://community.getdbt.com/) on Slack for live discussions and support
-- Find [dbt events](https://events.getdbt.com) near you
-- Check out [the blog](https://blog.getdbt.com/) for the latest news on dbt's development and best practices
+## Local profile and commands
+
+The profile name is `ecommerce_ops`, configured outside the repository in
+`%USERPROFILE%\.dbt\profiles.yml`. Its development target uses database
+`ecommerce_ops_dev` and schema `analytics`; dbt generates the layer schemas
+`analytics_staging`, `analytics_intermediate`, and `analytics_marts`.
+
+Run dbt commands from this directory:
+
+```powershell
+dbt parse
+dbt test
+dbt docs generate
+```
+
+`dbt build` creates or replaces relations in the configured target database. Run it
+only against an approved development or isolated test database.

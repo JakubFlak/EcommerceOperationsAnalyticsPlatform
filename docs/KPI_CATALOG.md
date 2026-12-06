@@ -2,7 +2,7 @@
 
 ## Purpose and shared conventions
 
-This catalog defines business-facing metrics for PizzaLab's initial Poland-only, PLN-only platform. It translates the source rules and proposed dimensional model in [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md), [BUSINESS_PROCESSES.md](./BUSINESS_PROCESSES.md), [DATA_DICTIONARY.md](./DATA_DICTIONARY.md), and [ANALYTICAL_MODEL.md](./ANALYTICAL_MODEL.md). These are metric definitions for later dbt and Power BI implementation, not a claim that the models are already implemented.
+This catalog defines business-facing metrics for PizzaLab's initial Poland-only, PLN-only platform. It translates the source rules and proposed dimensional model in [PROJECT_SPECIFICATION.md](./PROJECT_SPECIFICATION.md), [BUSINESS_PROCESSES.md](./BUSINESS_PROCESSES.md), [DATA_DICTIONARY.md](./DATA_DICTIONARY.md), and [ANALYTICAL_MODEL.md](./ANALYTICAL_MODEL.md). Supporting dbt facts are implemented for orders, order items, payments, refunds, inventory movements, and shipments, but these metrics are not yet published as Power BI measures. Return-rate and returned-product metrics are not currently supported because `fct_returns` is not implemented.
 
 - Source timestamps are stored in UTC. Reporting dates are interpreted in the Europe/Warsaw timezone.
 - Monetary measures are PLN. Gross amounts include the documented Polish VAT calculation, with two-decimal rounding where derived.

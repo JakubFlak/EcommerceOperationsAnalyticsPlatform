@@ -31,11 +31,11 @@ The platform integrates these sources into a consistent analytical environment.
 
 ## Architecture
 
-Synthetic data → Python ingestion → PostgreSQL `raw` → dbt staging
+Synthetic data → Python ingestion → PostgreSQL `raw` → dbt staging → intermediate → marts
 
-The staging layer is implemented. dbt intermediate and marts models, Airflow
-orchestration, and Power BI reporting are planned; the architecture document describes
-the complete target platform.
+All three dbt modeling layers are implemented. Airflow orchestration and Power BI
+reporting are planned; the architecture document distinguishes implemented components
+from the complete target platform.
 
 Docker Compose and GitHub Actions are also planned.
 
@@ -46,10 +46,10 @@ Docker Compose and GitHub Actions are also planned.
 | Data generation | Python, Faker (implemented) |
 | Data ingestion | Python (implemented) |
 | Database | PostgreSQL (implemented) |
-| Data transformation | dbt Core 1.12.8, dbt-postgres 1.11.0 (staging implemented) |
+| Data transformation | dbt Core 1.12.8, dbt-postgres 1.11.0 (staging, intermediate, and marts implemented) |
 | Orchestration | Apache Airflow (planned) |
 | Environment | Docker Compose (planned) |
-| Testing | pytest and dbt staging tests (implemented) |
+| Testing | pytest and dbt data-quality tests (implemented) |
 | CI/CD | GitHub Actions (planned) |
 | Visualization | Power BI (planned) |
 | Version control | Git, GitHub |
@@ -59,19 +59,23 @@ Docker Compose and GitHub Actions are also planned.
 
 **Implemented:** Synthetic daily data generation, incremental and idempotent Python
 ingestion into PostgreSQL, the `raw` schema (14 business source tables plus
-`raw.ingestion_batches`), and 12 dbt staging views. The dbt source definitions cover the
-14 business tables and exclude the technical ingestion control table. The staging
-project defines 76 data tests; the latest staging build and test run completed
-successfully.
+`raw.ingestion_batches`), and dbt models comprising 12 staging views, 4 intermediate
+views, 5 dimensions, and 6 facts. All 14 business tables are declared as sources; the
+technical ingestion control table is excluded. Return and return-item sources are not
+currently modeled in marts, so return-rate and returned-product analysis is not
+available.
 
-**Next:** dbt Intermediate models. Marts, orchestration, deployment automation, and
-Power BI remain planned.
+**Planned:** Airflow orchestration, deployment automation, and Power BI.
 
 The dbt project is in `ecommerce_ops/`. Its local profile is named `ecommerce_ops` and
 must target database `ecommerce_ops_dev`, with target schema `analytics`, where the
 `raw` sources are available. The project config assigns staging, intermediate, and marts
 models to `analytics_staging`, `analytics_intermediate`, and `analytics_marts`,
 respectively. The local profile is not committed to this repository.
+
+`dbt test` is read-only against the configured relations. `dbt build` creates or replaces
+models in the configured target; use it only against an approved development or isolated
+test database.
 
 ## Local Development
 

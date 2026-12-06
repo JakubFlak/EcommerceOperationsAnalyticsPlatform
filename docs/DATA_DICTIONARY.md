@@ -4,14 +4,15 @@
 ## 1. Purpose
 
 This document defines the approved business source entities and distinguishes them from
-planned analytical facts and dimensions. The 14 business entities are implemented as
-tables in PostgreSQL's `raw` schema. The separate technical control table
+implemented analytical facts and dimensions. The 14 business entities are implemented
+as tables in PostgreSQL's `raw` schema. The separate technical control table
 `raw.ingestion_batches` is documented in [RAW_SCHEMA.md](./RAW_SCHEMA.md), not treated
 as a business source entity.
 
-The dbt project defines all 14 business tables as sources and currently contains 12
-staging views. Intermediate models, marts, and dimensional facts and dimensions are
-planned; the definitions below do not imply those analytical models have been built.
+The dbt project defines all 14 business tables as sources and contains 12 staging views,
+4 intermediate views, 5 dimensions, and 6 facts. `returns` and `return_items` are
+currently source-only; return-rate and returned-product analytics are not implemented.
+The planned fact definitions below do not imply that every proposed fact has been built.
 
 ## 2. Source Entities
 
